@@ -7,40 +7,25 @@ A trash panda that cleans up your computer from the terminal. Mac, Linux and Win
 Raccoon asks one question, then tosses caches, stale `node_modules` and old build
 folders into its can while you watch. **Nothing is deleted until you say so.**
 
-[Watch the 46-second demo](docs/demo.mp4)
+https://github.com/user-attachments/assets/6ac88a1d-c385-4fa8-a73d-a439f128e55c
 
 ## Install
 
-Raccoon needs Python 3.9 or newer and installs with [uv](https://docs.astral.sh/uv/).
-
-**macOS** (Python comes with Apple's command line tools)
+**macOS and Linux**
 
 ```sh
-curl -LsSf https://astral.sh/uv/install.sh | sh
-uv tool install git+https://github.com/jakemanger/raccoon
+curl -fsSL https://raw.githubusercontent.com/jakemanger/raccoon/main/install.sh | sh
 ```
 
-**Linux**
-
-```sh
-curl -LsSf https://astral.sh/uv/install.sh | sh
-uv tool install git+https://github.com/jakemanger/raccoon
-```
-
-**Windows** (PowerShell, then run Raccoon in Windows Terminal)
+**Windows** (PowerShell)
 
 ```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-uv tool install git+https://github.com/jakemanger/raccoon
+irm https://raw.githubusercontent.com/jakemanger/raccoon/main/install.ps1 | iex
 ```
 
-Already have pipx? `pipx install git+https://github.com/jakemanger/raccoon` works on all three.
-
-**Try it without installing.** This prints what it would take and deletes nothing:
-
-```sh
-uvx --from git+https://github.com/jakemanger/raccoon raccoon --list
-```
+It downloads one small file from the latest release, checks it, and adds a `raccoon`
+command. It runs on the Python that macOS and Linux already have; a Windows PC without
+Python gets a private copy of it.
 
 ## Use
 
@@ -87,7 +72,11 @@ Each item is checked again right before it's deleted. Links and junctions are ne
 ## Uninstall
 
 ```sh
-uv tool uninstall raccoon-clean     # or: pipx uninstall raccoon-clean
+rm -r ~/.local/share/raccoon ~/.local/bin/raccoon ~/.local/bin/racoon   # macOS and Linux
+```
+
+```powershell
+Remove-Item -Recurse "$env:LOCALAPPDATA\raccoon"                        # Windows
 ```
 
 ## Development
@@ -96,8 +85,10 @@ uv tool uninstall raccoon-clean     # or: pipx uninstall raccoon-clean
 python3 -m unittest discover -s tests
 ```
 
-Every push is tested on macOS, Linux and Windows. Each release is filmed cleaning up a
-fresh GitHub Actions machine on all three before it's published.
+Every push is tested on macOS, Linux and Windows. Before a release is published, Raccoon
+cleans up a fresh GitHub Actions Mac, Linux machine and Windows PC, for real, on film:
+
+https://github.com/user-attachments/assets/407bdc87-dfba-498a-900e-e5f7dcbee4e1
 
 ## License
 

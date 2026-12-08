@@ -24,7 +24,7 @@ from .clean import PROTECTED
 from .fmt import ago, human, plural
 from .rules import (BUNDLES, DAY, GRADLE, PY_MARKERS, Item, RunningApps, _encrypted_image, _in_use,
                     friendly, repo_root)
-from .system import LINUX, WINDOWS, is_link, share, walk_into
+from .system import FILE_MANAGER, LINUX, WINDOWS, is_link, share, walk_into
 from .system import rel as home_rel
 
 MIN_BIG = 500_000_000          # smallest thing worth asking you about
@@ -99,6 +99,7 @@ APP_DATA = ("Library/", "AppData/Local/", "AppData/Roaming/", "AppData/LocalLow/
             ".config/")
 NOTES = {
     ".Trash": "Your Trash. Empty it in Finder to get this space back.",
+    ".local/share/Trash": "Your Trash. Empty it in your file manager to get this space back.",
     ".codex/sessions": "Codex conversation history and the images it generated. Often the only copy.",
     ".codex/worktrees": "Checkouts Codex made of your projects. Unmerged work can live only here.",
     ".codex/generated_images": "Images Codex generated. Often the only copy.",
@@ -687,7 +688,7 @@ def find_big(s: Survey, *, now: float, covered: dict[str, int] | None = None, sp
                 if rest >= elsewhere_floor:
                     why = ("Your projects themselves: source code, git history, assets, and build "
                            "folders still in use." if node[3] & HAS_PROJECT else
-                           "What's left here is lots of smaller things. Open it in Finder to sort through them.")
+                           f"What's left here is lots of smaller things. Open it in {FILE_MANAGER} to sort through them.")
                     add(path, f"~/{rel} (the rest)", why, rest, idle=idle, files=node[1], locked=True)
             return
         add(path, _label(rel), f"{plural(node[1], 'file')}{_since(idle, 'newest from')}. "

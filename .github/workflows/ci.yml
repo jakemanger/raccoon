@@ -57,22 +57,17 @@ jobs:
           "$PY" -m unittest discover -s tests -p "$PATTERN"
 
   build:
-    name: Build the package
+    name: Build raccoon.pyz
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - name: Build the wheel and source archive
-        run: |
-          python -m pip install --quiet build
-          python -m build
+      - name: Build the one-file program and its checksum
+        run: python3 tools/build_pyz.py --out dist
       - name: Check the tag matches the version
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          version=$(python -c "import re; print(re.search(r'__version__ = \"(.+?)\"', open('raccoon/__init__.py').read())[1])")
+          version=$(python3 -c "import re; print(re.search(r'__version__ = \"(.+?)\"', open('raccoon/__init__.py').read())[1])")
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "::error::Tag $GITHUB_REF_NAME doesn't match version $version in raccoon/__init__.py"
             exit 1
@@ -83,50 +78,95 @@ jobs:
           path: dist/
 
   install:
-    name: Package on ${{ matrix.os }}
+    name: Install on ${{ matrix.name }}
     needs: build
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
-    defaults:
-      run:
-        shell: bash
+        include:
+          - { os: macos-latest, name: macOS }
+          - { os: ubuntu-latest, name: Linux }
+          - { os: windows-latest, name: Windows }
+          - { os: windows-latest, name: Windows without Python, python: own }
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: dist
           path: dist
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - name: Install the wheel into a clean environment
-        run: |
-          python -m venv venv
-          if [ -d venv/Scripts ]; then bin="$PWD/venv/Scripts"; else bin="$PWD/venv/bin"; fi
-          echo "BIN=$bin" >> "$GITHUB_ENV"
-          "$bin/python" -m pip install --quiet dist/*.whl
-      - name: Runs, finds an app's cache, and --list deletes nothing
+      - name: Install with install.sh, as the README says
+        if: runner.os != 'Windows'
         env:
-          CACHE: >-
-            ${{ runner.os == 'macOS' && 'Library/Caches/com.example.app'
-            || runner.os == 'Windows' && 'AppData/Local/Google/Chrome/User Data/Default/Cache'
-            || '.cache/example-app' }}
+          RACCOON_FROM: ${{ github.workspace }}/dist
+        run: |
+          sh install.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install with install.ps1, as the README says
+        if: runner.os == 'Windows'
+        shell: powershell
+        env:
+          RACCOON_FROM: ${{ github.workspace }}\dist
+          RACCOON_PYTHON: ${{ matrix.python }}
+        run: |
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          $bin = "$env:LOCALAPPDATA\raccoon\bin"
+          Get-Content "$bin\raccoon.cmd"
+          $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+          $path = $key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+          if (-not (($path -split ';') -contains $bin)) { throw "Not on the user's PATH: $path" }
+          if ($env:RACCOON_PYTHON -eq 'own' -and -not (Test-Path "$env:LOCALAPPDATA\raccoon\python\python.exe")) { throw 'No private Python' }
+          Add-Content -Path $env:GITHUB_PATH -Value $bin -Encoding Ascii
+      - name: Runs, finds an app's cache, sizes a home folder in worker processes, deletes nothing
+        if: runner.os != 'Windows'
+        env:
+          CACHE: ${{ runner.os == 'macOS' && 'Library/Caches/com.example.app' || '.cache/example-app' }}
         run: |
           home="$RUNNER_TEMP/home"
           mkdir -p "$home/$CACHE"
           head -c 3000000 /dev/urandom > "$home/$CACHE/data"
-          "$BIN/raccoon" --version
-          "$BIN/racoon" --version
-          out=$("$BIN/raccoon" --list --level quick --home "$home")
+          for top in projects models media; do mkdir -p "$home/$top/a"; head -c 2000000 /dev/urandom > "$home/$top/a/data"; done
+          raccoon --version
+          racoon --version
+          out=$(raccoon --list --level quick --home "$home")
           echo "$out"
           grep -q "Raccoon would put 3.0 MB in the can" <<<"$out"
+          out=$(RACCOON_BIG_MB=1 raccoon --list --level deep --home "$home")
+          echo "$out"
+          grep -q "models" <<<"$out"
           test -f "$home/$CACHE/data"
-      - name: What it would gather on this machine (read-only)
+      - name: Runs, finds an app's cache, sizes a home folder in worker processes, deletes nothing
+        if: runner.os == 'Windows'
+        shell: powershell
         run: |
-          "$BIN/raccoon" --list --level all
+          $home_ = Join-Path $env:RUNNER_TEMP 'home'
+          $cache = Join-Path $home_ 'AppData\Local\Google\Chrome\User Data\Default\Cache'
+          $bytes = New-Object byte[] 3000000
+          (New-Object Random).NextBytes($bytes)
+          New-Item -ItemType Directory -Force $cache | Out-Null
+          [IO.File]::WriteAllBytes("$cache\data", $bytes)
+          foreach ($top in 'projects', 'models', 'media') {
+            New-Item -ItemType Directory -Force "$home_\$top\a" | Out-Null
+            [IO.File]::WriteAllBytes("$home_\$top\a\data", $bytes)
+          }
+          raccoon --version; if ($LASTEXITCODE) { throw 'raccoon failed' }
+          racoon --version; if ($LASTEXITCODE) { throw 'racoon failed' }
+          $out = raccoon --list --level quick --home $home_ | Out-String
+          $out
+          if ($out -notmatch 'Raccoon would put 3.0 MB in the can') { throw "Didn't find the cache" }
+          $env:RACCOON_BIG_MB = '1'
+          $out = raccoon --list --level deep --home $home_ | Out-String
+          $out
+          if ($LASTEXITCODE -or $out -notmatch 'models') { throw 'The deep look failed' }
+          if (-not (Test-Path "$cache\data")) { throw 'The list deleted something' }
+      - name: What it would gather on this machine (read-only)
+        if: runner.os != 'Windows'
+        run: raccoon --list --level all
+      - name: What it would gather on this machine (read-only)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: raccoon --list --level all
 
   film:
     name: Real clean-up on ${{ matrix.os }}
@@ -153,12 +193,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: Install the wheel, as a person would
+      - name: Install with install.sh, as the README says
+        if: runner.os != 'Windows'
+        env:
+          RACCOON_FROM: ${{ github.workspace }}/dist
         run: |
-          python -m venv "$RUNNER_TEMP/venv"
-          if [ -d "$RUNNER_TEMP/venv/Scripts" ]; then bin="$RUNNER_TEMP/venv/Scripts"; else bin="$RUNNER_TEMP/venv/bin"; fi
-          "$bin/python" -m pip install --quiet dist/*.whl
-          echo "$bin" >> "$GITHUB_PATH"
+          sh install.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install with install.ps1, as the README says
+        if: runner.os == 'Windows'
+        shell: powershell
+        env:
+          RACCOON_FROM: ${{ github.workspace }}\dist
+        run: |
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:LOCALAPPDATA\raccoon\bin" -Encoding Ascii
       - name: "Windows: a pseudo console to film in"
         if: runner.os == 'Windows'
         run: python -m pip install --quiet pywinpty
@@ -203,5 +252,6 @@ jobs:
           gh release create "$GITHUB_REF_NAME" dist/*
           --repo "$GITHUB_REPOSITORY"
           --title "Raccoon $GITHUB_REF_NAME"
+          --notes "Before this release was published, it cleaned up a fresh GitHub Actions Mac, Linux machine and Windows PC for real, on film: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           --generate-notes
           --verify-tag

@@ -362,6 +362,7 @@ class Stage:
         self.t = 0.0
         self.phase = "arrive"
         self.phase_t = 0.0
+        self.phase_since = time.monotonic()
         self.can: list = []           # items that have landed in the can
         self.offers: list = []        # big things from the deep look; they start outside the can
         self.hold_until = 0.0         # keys can't confirm before this moment (just back from the list)
@@ -571,6 +572,7 @@ class Stage:
     def _set(self, phase: str) -> None:
         self.phase = phase
         self.phase_t = 0.0
+        self.phase_since = time.monotonic()
 
     def _collect(self, dt: float, released: bool) -> None:
         L = self.layout
@@ -670,7 +672,9 @@ class Stage:
             if k in ("q", "esc", "ctrl-c", "ctrl-d") and self.remover:
                 self.remover.stop.set()
             return
-        if self.phase in ("done", "nothing") and self.phase_t > 0.5:
+        # Ignore a key still held from the Enter that started it. Animation time moves at most
+        # 0.1 s a frame, so on a slow terminal the clock on the wall ends the wait too.
+        if self.phase in ("done", "nothing") and (self.phase_t > 0.5 or time.monotonic() - self.phase_since > 0.5):
             self._finish_done()
 
     def _leave_untouched(self) -> None:
