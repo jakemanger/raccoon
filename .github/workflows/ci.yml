@@ -89,7 +89,7 @@ jobs:
           - { os: macos-latest, name: macOS }
           - { os: ubuntu-latest, name: Linux }
           - { os: windows-latest, name: Windows }
-          - { os: windows-latest, name: Windows without Python, python: own }
+          - { os: windows-latest, name: Windows without Python, python: none }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -103,20 +103,36 @@ jobs:
         run: |
           sh install.sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: "Windows without Python: saying no to Python installs nothing"
+        if: matrix.python == 'none'
+        shell: powershell
+        env:
+          RACCOON_FROM: ${{ github.workspace }}\dist
+          RACCOON_PYTHON: none
+          RACCOON_INSTALL_PYTHON: "no"
+        run: |
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          if (Test-Path "$env:LOCALAPPDATA\raccoon") { throw 'Something was installed after the answer was no' }
+          if (Test-Path "$env:LOCALAPPDATA\Programs\Python\Python314") { throw 'Python was installed after the answer was no' }
       - name: Install with install.ps1, as the README says
         if: runner.os == 'Windows'
         shell: powershell
         env:
           RACCOON_FROM: ${{ github.workspace }}\dist
           RACCOON_PYTHON: ${{ matrix.python }}
+          RACCOON_INSTALL_PYTHON: ${{ matrix.python == 'none' && 'yes' || '' }}
         run: |
           Get-Content -Raw install.ps1 | Invoke-Expression
           $bin = "$env:LOCALAPPDATA\raccoon\bin"
-          Get-Content "$bin\raccoon.cmd"
+          $launcher = Get-Content "$bin\raccoon.cmd"
+          $launcher
           $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
           $path = $key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
           if (-not (($path -split ';') -contains $bin)) { throw "Not on the user's PATH: $path" }
-          if ($env:RACCOON_PYTHON -eq 'own' -and -not (Test-Path "$env:LOCALAPPDATA\raccoon\python\python.exe")) { throw 'No private Python' }
+          if ($env:RACCOON_PYTHON -eq 'none') {
+            if ($launcher -notmatch 'Programs\\Python\\Python314\\python\.exe') { throw "Doesn't use the Python it installed" }
+            if (-not ($path -match 'Python314')) { throw "The installed Python isn't on the user's PATH: $path" }
+          }
           Add-Content -Path $env:GITHUB_PATH -Value $bin -Encoding Ascii
       - name: Runs, finds an app's cache, sizes a home folder in worker processes, deletes nothing
         if: runner.os != 'Windows'

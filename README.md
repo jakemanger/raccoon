@@ -24,8 +24,8 @@ irm https://raw.githubusercontent.com/jakemanger/raccoon/main/install.ps1 | iex
 ```
 
 It downloads one small file from the latest release, checks it, and adds a `raccoon`
-command. It runs on the Python that macOS and Linux already have; a Windows PC without
-Python gets a private copy of it.
+command. Raccoon runs on Python 3.9 or newer, which macOS and Linux already have. On a
+Windows PC without Python, it asks before installing Python from python.org.
 
 ## Use
 
