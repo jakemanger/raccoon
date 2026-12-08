@@ -19,29 +19,38 @@ frame's text is then checked against the rules and saved beside the video as
 `<take>.screen.txt`, so what was shown can be read through before it is posted.
 `--takes file.json` adds takes of your own, `--look light` films a light
 terminal, and `--sheet` also saves a contact sheet of stills for a quick look.
+
+`--real` films a real clean-up with the installed `raccoon`, deleting for real. It
+only runs on a CI machine (GitHub Actions sets CI), never on a computer of yours.
+Recording needs no Pillow, so a CI machine records with `--no-video --keep-recording`
+(on macOS and Linux; on Windows through ConPTY, with `pip install pywinpty`) and
+the saved session is rendered later with `--render`.
 """
 from __future__ import annotations
 
 import argparse
 import base64
 import codecs
-import fcntl
 import json
 import os
-import pty
+import queue
 import random
 import re
-import select
 import shutil
 import signal
 import struct
 import subprocess
 import sys
-import termios
+import threading
 import time
 from dataclasses import dataclass
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+try:
+    from PIL import Image, ImageDraw, ImageFilter, ImageFont
+except ImportError:          # recording alone needs no Pillow; rendering does
+    Image = ImageDraw = ImageFilter = ImageFont = None
+
+WINDOWS = sys.platform == "win32"
 
 FPS = 60
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -445,26 +454,116 @@ class VT:
 
 # --------------------------------------------------------------- recording
 
-def record(steps: list, shape: Shape, look: Look, hide: str | None = None, log=print) -> dict:
+class _UnixShell:
+    """A shell in a pseudo-terminal: zsh on macOS, bash elsewhere, both with a bare prompt."""
+
+    def __init__(self, shape: Shape, env: dict):
+        import fcntl
+        import pty
+        import termios
+        if sys.platform == "darwin":
+            env["ZDOTDIR"] = os.path.join(HERE, "film-zsh")
+            argv = ["/bin/zsh", "-i"]
+        else:
+            argv = ["/bin/bash", "--noprofile", "--rcfile", os.path.join(HERE, "film-bash", "bashrc"), "-i"]
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            os.chdir(os.path.expanduser("~"))
+            os.execve(argv[0], argv, env)
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", shape.rows, shape.cols, 0, 0))
+
+    def read(self, timeout: float) -> bytes:
+        import select
+        r, _, _ = select.select([self.fd], [], [], timeout)
+        if not r:
+            return b""
+        try:
+            return os.read(self.fd, 65536)
+        except OSError:
+            return b""
+
+    def write(self, data: bytes) -> None:
+        os.write(self.fd, data)
+
+    def close(self) -> None:
+        _hang_up(self.pid)
+        os.close(self.fd)
+
+
+class _WindowsConsole:
+    """cmd.exe in a Windows pseudo console (ConPTY), through pywinpty."""
+
+    def __init__(self, shape: Shape, env: dict):
+        from winpty import PtyProcess
+        # $E is an escape in cmd's prompt: the same grey ~ and green arrow as the other shells.
+        env["PROMPT"] = "$E[38;2;138;144;160m~$E[0m $E[38;2;118;224;170m>$E[0m "
+        if env.get("RACCOON_FILM_BIN"):
+            env["PATH"] = env["RACCOON_FILM_BIN"] + os.pathsep + env.get("PATH", "")
+        self.proc = PtyProcess.spawn("cmd.exe /q /k cls", dimensions=(shape.rows, shape.cols),
+                                     env=env, cwd=os.path.expanduser("~"))
+        self.got: queue.Queue = queue.Queue()
+        self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        threading.Thread(target=self._pull, daemon=True).start()
+
+    def _pull(self) -> None:
+        while True:
+            try:
+                text = self.proc.read(65536)
+            except (EOFError, OSError):
+                return
+            if text:
+                self.got.put(text.encode("utf-8") if isinstance(text, str) else text)
+
+    def read(self, timeout: float) -> bytes:
+        try:
+            data = self.got.get(timeout=max(timeout, 0.001))
+        except queue.Empty:
+            return b""
+        while not self.got.empty():
+            data += self.got.get_nowait()
+        return data
+
+    def write(self, data: bytes) -> None:
+        self.proc.write(data.decode("utf-8"))
+
+    def close(self) -> None:
+        try:
+            self.proc.terminate(force=True)
+        except Exception:
+            pass
+
+
+def _real_allowed() -> bool:
+    """A real take deletes for real, so it only ever runs on a throwaway CI machine."""
+    return os.environ.get("CI", "").lower() == "true"
+
+
+def record(steps: list, shape: Shape, look: Look, hide: str | None = None, log=print,
+           real: bool = False) -> dict:
     """Run the take for real.
+
+    Without `real`, Raccoon runs in demo mode and deletes nothing. With it, the installed
+    `raccoon` on PATH runs as anyone would run it.
 
     Returns {'events': [(t, bytes)], 'keys': [(t, label)], 'warps': [(t0, t1, shown, marked)],
     'captions': [(t, text)], 'duration': seconds}.
     """
-    zdot = os.path.join(HERE, "film-zsh")
-    pid, fd = pty.fork()
-    if pid == 0:
-        env = dict(os.environ)
-        env.update(TERM="xterm-256color", COLORTERM="truecolor", RACCOON_DEMO="1", RACCOON_FPS=str(FPS),
-                   ZDOTDIR=zdot, LANG="en_US.UTF-8", RACCOON_FILM_BIN=os.path.join(HERE, "film-bin"))
-        env.pop("TERM_PROGRAM", None)
-        env.pop("NO_COLOR", None)
-        env.pop("RACCOON_FILM_HIDE", None)
+    env = dict(os.environ)
+    env.update(TERM="xterm-256color", COLORTERM="truecolor", RACCOON_FPS=str(FPS), LANG="en_US.UTF-8")
+    for name in ("TERM_PROGRAM", "NO_COLOR", "RACCOON_FILM_HIDE", "RACCOON_DEMO", "RACCOON_FILM_BIN"):
+        env.pop(name, None)
+    if real:
+        if not _real_allowed():
+            raise SystemExit("--real deletes for real, so it only runs on a CI machine (CI=true)")
+        installed = shutil.which("raccoon")
+        if not installed:
+            raise SystemExit("--real films the installed raccoon, and there is none on PATH")
+        env["RACCOON_FILM_BIN"] = os.path.dirname(installed)
+    else:
+        env.update(RACCOON_DEMO="1", RACCOON_FILM_BIN=os.path.join(HERE, "film-bin"))
         if hide:
             env["RACCOON_FILM_HIDE"] = hide
-        os.chdir(os.path.expanduser("~"))
-        os.execve("/bin/zsh", ["/bin/zsh", "-i"], env)
-    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", shape.rows, shape.cols, 0, 0))
+    term = _WindowsConsole(shape, env) if WINDOWS else _UnixShell(shape, env)
     vt = VT(shape.cols, shape.rows)
     t0 = time.monotonic()
     events, keys, warps, captions = [], [], [], []
@@ -474,27 +573,22 @@ def record(steps: list, shape: Shape, look: Look, hide: str | None = None, log=p
         end = time.monotonic() + secs
         while True:
             left = end - time.monotonic()
-            r, _, _ = select.select([fd], [], [], max(0.0, min(left, 0.05)))
-            if r:
-                try:
-                    data = os.read(fd, 65536)
-                except OSError:
-                    data = b""
-                if data:
-                    events.append((time.monotonic() - t0, data))
-                    vt.feed(data)
-                    if b"\x1b]11;?" in data:
-                        os.write(fd, f"\x1b]11;{bg}\x1b\\".encode())
-                    if b"\x1b[c" in data:
-                        os.write(fd, b"\x1b[?62;22c")
-                    if b"\x1b[6n" in data:
-                        os.write(fd, f"\x1b[{vt.y + 1};{vt.x + 1}R".encode())
+            data = term.read(max(0.0, min(left, 0.05)))
+            if data:
+                events.append((time.monotonic() - t0, data))
+                vt.feed(data)
+                if b"\x1b]11;?" in data:
+                    term.write(f"\x1b]11;{bg}\x1b\\".encode())
+                if b"\x1b[c" in data:
+                    term.write(b"\x1b[?62;22c")
+                if b"\x1b[6n" in data:
+                    term.write(f"\x1b[{vt.y + 1};{vt.x + 1}R".encode())
             if left <= 0:
                 return
 
     def press(name: str) -> None:
         keys.append((time.monotonic() - t0, KEYCAPS[name]))
-        os.write(fd, KEYS[name].encode())
+        term.write(KEYS[name].encode())
         pump(0.02)
 
     def wait_for(text, limit: float) -> None:
@@ -509,6 +603,11 @@ def record(steps: list, shape: Shape, look: Look, hide: str | None = None, log=p
     def highlighted() -> str:
         return "\n".join(line for line in vt.text().splitlines() if line.lstrip().startswith("›"))
 
+    def drawn() -> bool:
+        # The program's first screen. A Windows pseudo console redraws the alternate screen
+        # into the main one, so there the question itself is the sign.
+        return vt.grid is not vt.main or (WINDOWS and "How much should I clean up?" in vt.text())
+
     try:
         for step in steps:
             kind = step[0]
@@ -516,7 +615,7 @@ def record(steps: list, shape: Shape, look: Look, hide: str | None = None, log=p
                 pump(step[1])
             elif kind == "type":
                 for ch in step[1]:
-                    os.write(fd, ch.encode())
+                    term.write(ch.encode())
                     pump(random.uniform(0.085, 0.16))
             elif kind == "key":
                 press(step[1])
@@ -524,10 +623,10 @@ def record(steps: list, shape: Shape, look: Look, hide: str | None = None, log=p
                 wait_for(step[1], step[2] if len(step) > 2 else 20)
             elif kind == "started":
                 # How long Python takes to start says nothing about Raccoon and varies with
-                # whatever else the Mac is doing, so the blank wait is cut short, unmarked.
+                # whatever else the machine is doing, so the blank wait is cut short, unmarked.
                 started = time.monotonic() - t0
                 end = time.monotonic() + (step[1] if len(step) > 1 else 30)
-                while vt.grid is vt.main:
+                while not drawn():
                     if time.monotonic() > end:
                         raise TimeoutError(f"the program never drew a screen:\n{vt.text()}")
                     pump(0.02)
@@ -556,8 +655,7 @@ def record(steps: list, shape: Shape, look: Look, hide: str | None = None, log=p
                 raise ValueError(f"unknown step {step!r}")
         duration = time.monotonic() - t0
     finally:
-        _hang_up(pid)
-        os.close(fd)
+        term.close()
     log(f"  recorded {duration:.1f}s, {len(events)} chunks, {sum(len(d) for _, d in events) / 1e6:.1f} MB")
     return {"events": events, "keys": keys, "warps": warps, "captions": captions, "duration": duration}
 
@@ -982,6 +1080,9 @@ def main() -> None:
     ap.add_argument("--no-video", action="store_true", help="record, check and save, but don't render")
     ap.add_argument("--no-captions", action="store_true", help="leave a take's captions out of the picture")
     ap.add_argument("--render", metavar="JSON", help="re-render a saved recording instead of filming")
+    ap.add_argument("--real", action="store_true",
+                    help="film the installed raccoon cleaning up for real (CI machines only)")
+    ap.add_argument("--say", metavar="TEXT", help="a caption under the window from the start of each take")
     args = ap.parse_args()
     sys.stdout.reconfigure(line_buffering=True)     # progress shows even when piped to a log
     if args.render:
@@ -1006,11 +1107,13 @@ def main() -> None:
             if name not in takes:
                 sys.exit(f"no take called {name!r}; there are: {', '.join(takes)}")
             title, steps = takes[name]
+            if args.say:
+                steps = [("say", args.say)] + list(steps)
             shape = pick_shape(aspect, not args.no_captions and any(step[0] == "say" for step in steps))
             label = args.name or f"raccoon-{shape.name}-{name}"
             stem = os.path.join(args.out, label)
             print(f"{label}: {shape.cols}x{shape.rows} terminal")
-            rec = record(steps, shape, look, hide)
+            rec = record(steps, shape, look, hide, real=args.real)
             lines = screen_text(rec, shape)
             with open(stem + ".screen.txt", "w") as fh:
                 fh.write("\n".join(lines) + "\n")

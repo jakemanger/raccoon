@@ -1,10 +1,14 @@
 """The real program, in a real pseudo-terminal, deleting real files in a fake home."""
 import os
+import sys
 import tempfile
 import unittest
 
-from helpers import KEEP, make_home
-from pty_driver import Session
+if sys.platform == "win32":
+    raise unittest.SkipTest("Windows has no pseudo-terminals for Python to drive")
+
+from helpers import KEEP, MAC, L, make_home  # noqa: E402
+from pty_driver import Session  # noqa: E402
 
 
 class EndToEndTest(unittest.TestCase):
@@ -37,9 +41,9 @@ class EndToEndTest(unittest.TestCase):
         self.assertGreater(out.rfind(b"\x1b[?1049l"), out.rfind(b"\x1b[?1049h"), "screen restored")
         for rel in KEEP:
             self.assertTrue(os.path.exists(os.path.join(self.home, rel)), f"{rel} must survive")
-        for rel in ("projects/oldsite/node_modules", "Downloads/old-installer.dmg"):
+        for rel in ("projects/oldsite/node_modules", f"Downloads/old-installer{L.installer}"):
             self.assertFalse(os.path.lexists(os.path.join(self.home, rel)), f"{rel} should be gone")
-        for rel in ("Library/Caches/com.example.Notes", "Library/Logs/SomeApp"):
+        for rel in filter(None, (L.app_cache, L.logs)):
             path = os.path.join(self.home, rel)
             self.assertTrue(os.path.isdir(path) and not os.listdir(path), f"{rel} emptied, kept")
 
@@ -76,7 +80,8 @@ class DeepLookEndToEndTest(unittest.TestCase):
         from helpers import blob
         self.tmp = tempfile.TemporaryDirectory()
         self.home = make_home(self.tmp.name)
-        os.makedirs(f"{self.home}/.Trash")
+        self.trash = os.path.join(self.home, L.trash)
+        os.makedirs(self.trash)
         blob(f"{self.home}/Movies/Recordings/take-1.mov", 4, age_days=20)
         blob(f"{self.home}/.sometool/state/big.db", 5)
 
@@ -116,8 +121,9 @@ class DeepLookEndToEndTest(unittest.TestCase):
         self.assertEqual(s.finish(), 0)
         self.assertIn("Moved 1 big thing", s.text())
         self.assertIn("Empty the Trash", s.text())
-        self.assertIn("~/Movies/Recordings/take-1.mov  ->  take-1.mov in the Trash", s.text())
-        moved = os.path.join(self.home, ".Trash", "take-1.mov")
+        if MAC:     # elsewhere the Trash itself remembers where things came from
+            self.assertIn("~/Movies/Recordings/take-1.mov  ->  take-1.mov in the Trash", s.text())
+        moved = os.path.join(self.trash, "take-1.mov")
         self.assertEqual(os.path.getsize(moved), 4_000_000, "moved whole, not erased")
         self.assertFalse(os.path.lexists(os.path.join(self.home, "Movies/Recordings/take-1.mov")))
         self.assertFalse(os.path.lexists(os.path.join(self.home, "projects/oldsite/node_modules")))
@@ -133,7 +139,7 @@ class DeepLookEndToEndTest(unittest.TestCase):
         self.assertEqual(s.finish(), 0)
         self.assertNotIn("Trash", s.text().split("Raccoon emptied the can")[-1])
         self.assertTrue(os.path.exists(os.path.join(self.home, "Movies/Recordings/take-1.mov")))
-        self.assertEqual(os.listdir(os.path.join(self.home, ".Trash")), [])
+        self.assertEqual(os.listdir(self.trash), [])
         self.assertFalse(os.path.lexists(os.path.join(self.home, "projects/oldsite/node_modules")))
 
     def test_demo_mode_moves_nothing_to_the_trash(self):
@@ -152,7 +158,7 @@ class DeepLookEndToEndTest(unittest.TestCase):
         s.press("x")
         self.assertEqual(s.finish(), 0)
         self.assertTrue(os.path.exists(os.path.join(self.home, "Movies/Recordings/take-1.mov")))
-        self.assertEqual(os.listdir(os.path.join(self.home, ".Trash")), [])
+        self.assertEqual(os.listdir(self.trash), [])
         self.assertTrue(os.path.exists(os.path.join(self.home, "projects/oldsite/node_modules")))
 
 

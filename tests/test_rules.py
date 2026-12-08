@@ -6,12 +6,14 @@ from raccoon import rules
 from raccoon.rules import ALL, DEV, QUICK, RunningApps
 from raccoon.scan import Scanner, measure
 
-from helpers import age, blob, make_home, quarantine, write
+from helpers import (L, QUICK_FOUND, WINDOWS, age, blob, mac_only, make_home, quarantine, rel, unix_only,
+                     write)
+from raccoon.system import disk_size
 
 
 def scan(home, level, running=None):
     items, held = Scanner(home, level, running=running or RunningApps([]), workers=2).collect()
-    return {os.path.relpath(i.path, home): i for i in items}, {os.path.relpath(i.path, home): i for i in held}
+    return {rel(i.path, home): i for i in items}, {rel(i.path, home): i for i in held}
 
 
 class RulesTest(unittest.TestCase):
@@ -24,18 +26,14 @@ class RulesTest(unittest.TestCase):
 
     def test_quick_level_is_only_caches_and_logs(self):
         found, _ = scan(self.home, QUICK)
-        self.assertEqual(set(found), {
-            "Library/Caches/com.example.Notes",
-            "Library/Logs/SomeApp",
-            "Library/Application Support/Slack/Cache",
-        })
+        self.assertEqual(set(found), QUICK_FOUND)
         self.assertTrue(all(i.keep_root for i in found.values()), "cache folders are emptied, not removed")
 
     def test_dev_level_adds_idle_project_clutter_and_dev_caches(self):
         found, _ = scan(self.home, DEV)
         self.assertIn("projects/oldsite/node_modules", found)
-        self.assertIn("Library/Caches/pip", found)
-        self.assertNotIn("Downloads/old-installer.dmg", found)
+        self.assertIn(L.pip, found)
+        self.assertNotIn(f"Downloads/old-installer{L.installer}", found)
         nm = found["projects/oldsite/node_modules"]
         self.assertEqual(nm.category, "deps")
         self.assertGreater(nm.idle_days, 50)
@@ -43,14 +41,14 @@ class RulesTest(unittest.TestCase):
 
     def test_all_level_adds_old_installers_only(self):
         found, _ = scan(self.home, ALL)
-        self.assertIn("Downloads/old-installer.dmg", found)
-        self.assertNotIn("Downloads/new-installer.dmg", found)
+        self.assertIn(f"Downloads/old-installer{L.installer}", found)
+        self.assertNotIn(f"Downloads/new-installer{L.installer}", found)
         self.assertNotIn("Downloads/movie.mp4", found)
 
     def test_never_proposes_personal_files_apple_caches_or_app_data(self):
         found, _ = scan(self.home, ALL)
         for path in found:
-            self.assertFalse(path.startswith(("Documents", "Library/Caches/com.apple.")), path)
+            self.assertFalse(path.startswith(("Documents", L.system_cache)), path)
             self.assertNotIn("storage", path)
             self.assertFalse(path.startswith(".vscode"), "dot folders at home are never walked")
 
@@ -69,11 +67,11 @@ class RulesTest(unittest.TestCase):
         self.assertIn("projects/busy/target", everything)   # 3 days at the everything level
 
     def test_open_apps_keep_their_caches(self):
-        running = RunningApps([("Notes Pro", "com.example.Notes"), ("Slack", "com.tinyspeck.slackmacgap")])
+        running = RunningApps(**L.running)
         found, held = scan(self.home, QUICK, running)
-        self.assertNotIn("Library/Caches/com.example.Notes", found)
-        self.assertEqual(held["Library/Caches/com.example.Notes"].held_by, "Notes Pro")
-        self.assertEqual(held["Library/Application Support/Slack/Cache"].held_by, "Slack")
+        self.assertNotIn(L.app_cache, found)
+        self.assertEqual(held[L.app_cache].held_by, L.held_by[0])
+        self.assertEqual(held[L.web_cache].held_by, L.held_by[1])
 
     def test_symlinks_are_never_followed_when_sizing(self):
         blob(f"{self.home}/Documents/huge.bin", 20)
@@ -111,13 +109,14 @@ class RulesTest(unittest.TestCase):
         self.assertNotIn("projects/tagged/model-cache", dev, "models only at the everything level")
         self.assertEqual(everything["projects/tagged/model-cache"].category, "models")
 
+    @unittest.skipIf(WINDOWS, "Windows folder listings give no link count")
     def test_hard_links_are_shared_not_double_counted(self):
         d = f"{self.home}/hl"
         blob(f"{d}/a.bin", 4)
         os.link(f"{d}/a.bin", f"{d}/b.bin")
         size, files = measure(d)
         self.assertEqual(files, 2)
-        self.assertAlmostEqual(size, os.lstat(f"{d}/a.bin").st_blocks * 512, delta=4096)
+        self.assertAlmostEqual(size, disk_size(os.lstat(f"{d}/a.bin")), delta=4096)
 
 
 class RunningAppsTest(unittest.TestCase):
@@ -156,6 +155,7 @@ class ReviewFindingsTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    @mac_only
     def test_renv_package_store_is_left_alone(self):
         store = blob(f"{self.h}/Library/Caches/org.R-project.R/R/renv/cache/v5/pkg/x.so", 2)
         os.makedirs(f"{self.h}/projects/rstats/renv/library", exist_ok=True)
@@ -163,6 +163,7 @@ class ReviewFindingsTest(unittest.TestCase):
         found, _ = scan(self.h, ALL)
         self.assertFalse(any("org.R-project.R" in p for p in found))
 
+    @mac_only
     def test_poetry_virtualenvs_survive_but_its_cache_goes(self):
         blob(f"{self.h}/Library/Caches/pypoetry/virtualenvs/app-py3.12/lib/x.so", 2)
         blob(f"{self.h}/Library/Caches/pypoetry/cache/repositories/pypi/x", 2)
@@ -171,6 +172,7 @@ class ReviewFindingsTest(unittest.TestCase):
         self.assertFalse(any("virtualenvs" in p for p in found))
         self.assertNotIn("Library/Caches/pypoetry", found)
 
+    @mac_only
     def test_test_browsers_only_at_everything_level_with_honest_reason(self):
         blob(f"{self.h}/Library/Caches/ms-playwright/chromium-1/chrome", 2)
         dev, _ = scan(self.h, DEV)
@@ -178,6 +180,7 @@ class ReviewFindingsTest(unittest.TestCase):
         self.assertNotIn("Library/Caches/ms-playwright", dev)
         self.assertIn("playwright install", everything["Library/Caches/ms-playwright"].reason)
 
+    @mac_only
     def test_jetbrains_local_history_is_left_alone(self):
         blob(f"{self.h}/Library/Caches/JetBrains/PyCharm2025.1/LocalHistory/changes.storageData", 2)
         found, _ = scan(self.h, ALL)
@@ -192,6 +195,7 @@ class ReviewFindingsTest(unittest.TestCase):
         found, _ = scan(self.h, ALL)
         self.assertFalse(any(p.startswith("Archive") for p in found))
 
+    @unix_only
     def test_a_fifo_named_cachedir_tag_does_not_hang_the_scan(self):
         os.makedirs(f"{self.h}/projects/odd/thing", exist_ok=True)
         os.mkfifo(f"{self.h}/projects/odd/thing/CACHEDIR.TAG")
@@ -199,6 +203,7 @@ class ReviewFindingsTest(unittest.TestCase):
         scanner.start()
         self.assertTrue(scanner.finished.wait(20), "scan must finish")
 
+    @mac_only
     def test_own_disk_images_are_not_installers(self):
         blob(f"{self.h}/Downloads/Backups/tax-records-2023.dmg", 2, age_days=300)   # no quarantine
         enc = quarantine(blob(f"{self.h}/Downloads/secret.dmg", 2, age_days=300))
@@ -209,6 +214,7 @@ class ReviewFindingsTest(unittest.TestCase):
         self.assertNotIn("Downloads/Backups/tax-records-2023.dmg", found)
         self.assertNotIn("Downloads/secret.dmg", found)
 
+    @unix_only
     def test_projects_that_tools_run_from_keep_their_dependencies(self):
         for name in ("mycli", "mcp-server", "pytool"):
             write(f"{self.h}/tools/{name}/package.json", "{}")
@@ -226,6 +232,7 @@ class ReviewFindingsTest(unittest.TestCase):
         found, _ = scan(self.h, DEV)
         self.assertFalse(any(p.startswith("tools/") for p in found), sorted(found))
 
+    @mac_only
     def test_running_xcode_and_cli_tools_hold_their_caches(self):
         blob(f"{self.h}/Library/Developer/Xcode/DerivedData/App-abcdefghijklmnopqrstuv/x", 2)
         blob(f"{self.h}/.cache/codex-runtimes/runtime/bin", 2)
@@ -242,7 +249,7 @@ class ReviewFindingsTest(unittest.TestCase):
         scanner = Scanner(self.h, DEV, workers=1)
         items, _ = scanner.collect()
         self.assertEqual(scanner.errors, [])
-        self.assertTrue(any(i.path.endswith("oldsite/node_modules") for i in items))
+        self.assertTrue(any(rel(i.path, self.h).endswith("oldsite/node_modules") for i in items))
 
     @unittest.skipUnless(os.path.exists("/usr/bin/hdiutil"), "needs hdiutil")
     def test_a_disk_mounted_at_a_candidate_is_never_touched(self):
@@ -415,6 +422,7 @@ class FindMoreTest(unittest.TestCase):
         found, _ = scan(self.h, DEV)
         self.assertNotIn("projects/live/target", found)
 
+    @mac_only
     def test_caches_an_app_named_as_caches_in_application_support(self):
         sup = f"{self.h}/Library/Application Support"
         blob(f"{sup}/stremio-server/stremio-cache/abc/piece", 2)

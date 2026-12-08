@@ -1,13 +1,73 @@
-"""A fake home folder with the kinds of things Raccoon must find, and must not touch."""
+"""A fake home folder with the kinds of things Raccoon must find, and must not touch.
+
+The same story on every system, laid out where that system keeps things: `L` says where.
+"""
 from __future__ import annotations
 
 import os
 import queue
 import subprocess
+import sys
 import threading
 import time
+import unittest
+from types import SimpleNamespace
 
 DAY = 86400
+MAC = sys.platform == "darwin"
+LINUX = sys.platform.startswith("linux")
+WINDOWS = sys.platform == "win32"
+
+mac_only = unittest.skipUnless(MAC, "macOS layout")
+linux_only = unittest.skipUnless(LINUX, "Linux layout")
+windows_only = unittest.skipUnless(WINDOWS, "Windows layout")
+unix_only = unittest.skipIf(WINDOWS, "needs Unix permissions or a pty")
+
+if MAC:
+    L = SimpleNamespace(
+        app_cache="Library/Caches/com.example.Notes",       # an app's cache: the quick level
+        logs="Library/Logs/SomeApp",
+        web_cache="Library/Application Support/Slack/Cache",
+        web_keep="Library/Application Support/Slack/storage",
+        system_cache="Library/Caches/com.apple.Safari",     # the system's own: never
+        pip="Library/Caches/pip",
+        installer=".dmg",
+        running=dict(apps=[("Notes Pro", "com.example.Notes"), ("Slack", "com.tinyspeck.slackmacgap")]),
+        held_by=("Notes Pro", "Slack"),
+        trash=".Trash",
+    )
+elif WINDOWS:
+    L = SimpleNamespace(
+        app_cache="AppData/Local/Google/Chrome/User Data/Default/Cache",
+        logs="AppData/Local/CrashDumps",
+        web_cache="AppData/Roaming/Slack/Cache",
+        web_keep="AppData/Roaming/Slack/storage",
+        system_cache="AppData/Local/Microsoft/Windows/INetCache",
+        pip="AppData/Local/pip/Cache",
+        installer=".msi",
+        running=dict(apps=[], processes=["chrome", "slack"]),
+        held_by=("chrome", "slack"),
+        trash=None,
+    )
+else:
+    L = SimpleNamespace(
+        app_cache=".cache/notes-pro",
+        logs=None,                                          # Linux apps log to the journal
+        web_cache=".config/Slack/Cache",
+        web_keep=".config/Slack/storage",
+        system_cache=".cache/evolution",                    # offline mail: never
+        pip=".cache/pip",
+        installer=".deb",
+        running=dict(apps=[], processes=["notes-pro", "slack"]),
+        held_by=("notes-pro", "slack"),
+        trash=".local/share/Trash/files",
+    )
+QUICK_FOUND = {p for p in (L.app_cache, L.logs, L.web_cache) if p}
+
+
+def rel(path: str, home: str) -> str:
+    """`path` under `home`, written with forward slashes on every system."""
+    return os.path.relpath(path, home).replace(os.sep, "/")
 
 
 def write(path: str, text: str) -> None:
@@ -25,17 +85,34 @@ def blob(path: str, mb: float, age_days: float | None = None) -> str:
     return path
 
 
+_NOFOLLOW = os.utime in os.supports_follow_symlinks
+
+
 def age(path: str, days: float) -> None:
     t = time.time() - days * DAY
+
+    def touch(p: str) -> None:
+        if _NOFOLLOW:
+            os.utime(p, (t, t), follow_symlinks=False)
+        elif not os.path.islink(p):      # Windows can't date a link itself: leave it be
+            os.utime(p, (t, t))
+
     for root, dirs, files in os.walk(path, topdown=False):
         for n in files + dirs:
-            os.utime(os.path.join(root, n), (t, t), follow_symlinks=False)
-    os.utime(path, (t, t))
+            touch(os.path.join(root, n))
+    touch(path)
 
 
 def quarantine(path: str) -> str:
-    """Mark a file the way macOS marks downloads."""
-    subprocess.run(["/usr/bin/xattr", "-w", "com.apple.quarantine", "0083;6720a000;Safari;", path], check=True)
+    """Mark a file the way this system marks downloads from the internet."""
+    if MAC:
+        subprocess.run(["/usr/bin/xattr", "-w", "com.apple.quarantine", "0083;6720a000;Safari;", path],
+                       check=True)
+    elif WINDOWS:
+        with open(path + ":Zone.Identifier", "w") as fh:
+            fh.write("[ZoneTransfer]\nZoneId=3\nHostUrl=https://example.com/setup\n")
+    else:
+        os.setxattr(path, "user.xdg.origin.url", b"https://example.com/old-installer.deb")
     return path
 
 
@@ -43,26 +120,27 @@ def make_home(h: str) -> str:
     """Populate `h`; returns it. Sizes are in MB so they clear the 1 MB floor."""
     h = os.path.realpath(h)
     # things to clean
-    blob(f"{h}/Library/Caches/com.example.Notes/blob.bin", 3)
-    blob(f"{h}/Library/Caches/pip/http/x.bin", 2)
-    blob(f"{h}/Library/Logs/SomeApp/old.log", 2)
-    blob(f"{h}/Library/Application Support/Slack/Cache/data.bin", 2)
+    blob(f"{h}/{L.app_cache}/blob.bin", 3)
+    blob(f"{h}/{L.pip}/http/x.bin", 2)
+    if L.logs:
+        blob(f"{h}/{L.logs}/old.log", 2)
+    blob(f"{h}/{L.web_cache}/data.bin", 2)
     os.makedirs(f"{h}/projects/oldsite/src", exist_ok=True)
     write(f"{h}/projects/oldsite/package.json", "{}")
     blob(f"{h}/projects/oldsite/src/index.js", 0.01)
     blob(f"{h}/projects/oldsite/node_modules/left-pad/index.js", 3)
     os.makedirs(f"{h}/Documents", exist_ok=True)
-    os.symlink(f"{h}/Documents", f"{h}/projects/oldsite/node_modules/evil-link")
+    os.symlink(f"{h}/Documents", f"{h}/projects/oldsite/node_modules/evil-link", target_is_directory=True)
     age(f"{h}/projects/oldsite", 60)
-    quarantine(blob(f"{h}/Downloads/old-installer.dmg", 2, age_days=40))
+    quarantine(blob(f"{h}/Downloads/old-installer{L.installer}", 2, age_days=40))
     # things to leave alone
-    blob(f"{h}/Library/Caches/com.apple.Safari/keep.bin", 2)
-    blob(f"{h}/Library/Application Support/Slack/storage/keep.bin", 2)
+    blob(f"{h}/{L.system_cache}/keep.bin", 2)
+    blob(f"{h}/{L.web_keep}/keep.bin", 2)
     os.makedirs(f"{h}/projects/busy", exist_ok=True)
     write(f"{h}/projects/busy/Cargo.toml", "[package]")
     blob(f"{h}/projects/busy/target/debug/app", 2)
     blob(f"{h}/Documents/thesis.pdf", 2, age_days=400)
-    blob(f"{h}/Downloads/new-installer.dmg", 2, age_days=1)
+    blob(f"{h}/Downloads/new-installer{L.installer}", 2, age_days=1)
     blob(f"{h}/Downloads/movie.mp4", 2, age_days=400)
     write(f"{h}/.vscode-ext-package.json", "{}")
     os.makedirs(f"{h}/.vscode/extensions/ext", exist_ok=True)
@@ -72,16 +150,17 @@ def make_home(h: str) -> str:
 
 
 KEEP = [
-    "Library/Caches/com.apple.Safari/keep.bin",
-    "Library/Application Support/Slack/storage/keep.bin",
+    f"{L.system_cache}/keep.bin",
+    f"{L.web_keep}/keep.bin",
     "projects/busy/target/debug/app",
     "projects/oldsite/package.json",
     "projects/oldsite/src/index.js",
     "Documents/thesis.pdf",
-    "Downloads/new-installer.dmg",
+    f"Downloads/new-installer{L.installer}",
     "Downloads/movie.mp4",
     ".vscode/extensions/ext/node_modules/dep/index.js",
 ]
+
 
 
 class FakeScanner:
