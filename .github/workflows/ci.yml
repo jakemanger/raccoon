@@ -1,0 +1,141 @@
+# Tests on every push and pull request. A tag like v0.2.1 also publishes a GitHub release,
+# but only when the tests pass and the built package installs and runs on Mac, Linux and Windows.
+name: Test and release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests on macOS (${{ matrix.python }}, ${{ matrix.part }})
+    runs-on: macos-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        # "system" is the Python 3.9 that comes with Apple's command line tools: what most people have.
+        python: [system, "3.13"]
+        # The end-to-end runs drive the real program in a terminal; they run beside the rest.
+        part: [end-to-end, rest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        if: matrix.python != 'system'
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Run the tests
+        env:
+          PY: ${{ matrix.python == 'system' && '/usr/bin/python3' || 'python' }}
+          PATTERN: ${{ matrix.part == 'end-to-end' && 'test_e2e.py' || 'test_[!e]*.py' }}
+        run: |
+          "$PY" --version
+          "$PY" -m unittest discover -s tests -p "$PATTERN"
+
+  build:
+    name: Build the package
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build the wheel and source archive
+        run: |
+          python -m pip install --quiet build
+          python -m build
+      - name: Check the tag matches the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version=$(python -c "import re; print(re.search(r'__version__ = \"(.+?)\"', open('raccoon/__init__.py').read())[1])")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match version $version in raccoon/__init__.py"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  install:
+    name: Package on ${{ matrix.os }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install the wheel into a clean environment
+        run: |
+          python -m venv venv
+          if [ -d venv/Scripts ]; then bin="$PWD/venv/Scripts"; else bin="$PWD/venv/bin"; fi
+          echo "BIN=$bin" >> "$GITHUB_ENV"
+          "$bin/python" -m pip install --quiet dist/*.whl
+      - name: "macOS: runs, and --list deletes nothing"
+        if: runner.os == 'macOS'
+        run: |
+          home="$RUNNER_TEMP/home"
+          mkdir -p "$home/Library/Caches/com.example.app"
+          head -c 3000000 /dev/urandom > "$home/Library/Caches/com.example.app/data"
+          "$BIN/raccoon" --version
+          "$BIN/racoon" --version
+          out=$("$BIN/raccoon" --list --level quick --home "$home")
+          echo "$out"
+          grep -q "Raccoon would put 3.0 MB in the can" <<<"$out"
+          test -f "$home/Library/Caches/com.example.app/data"
+      - name: "Linux and Windows: says it's macOS only and stops"
+        if: runner.os != 'macOS'
+        run: |
+          set +e
+          out=$("$BIN/raccoon" --list 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          test "$code" -eq 1
+          grep -q "only runs on macOS" <<<"$out"
+
+  release:
+    name: Publish the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, install]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Create the GitHub release with the package attached
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" dist/*
+          --repo "$GITHUB_REPOSITORY"
+          --title "Raccoon $GITHUB_REF_NAME"
+          --generate-notes
+          --verify-tag
