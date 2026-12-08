@@ -31,8 +31,9 @@ jobs:
           - { os: macos-latest, python: system, part: rest }
           - { os: macos-latest, python: "3.13", part: end-to-end }
           - { os: macos-latest, python: "3.13", part: rest }
-          - { os: ubuntu-latest, python: "3.9", part: end-to-end }
-          - { os: ubuntu-latest, python: "3.9", part: rest }
+          # And the Python that comes with Ubuntu.
+          - { os: ubuntu-latest, python: system, part: end-to-end }
+          - { os: ubuntu-latest, python: system, part: rest }
           - { os: ubuntu-latest, python: "3.13", part: end-to-end }
           - { os: ubuntu-latest, python: "3.13", part: rest }
           # Windows has no pseudo-terminals for the end-to-end runs; the film job drives it instead.
@@ -138,7 +139,7 @@ jobs:
       matrix:
         include:
           - { os: macos-latest, name: macos, says: "A real clean-up on a GitHub Actions Mac" }
-          - { os: ubuntu-latest, name: linux, says: "A real clean-up on a GitHub Actions Linux machine" }
+          - { os: ubuntu-latest, name: linux, says: "A real clean-up on a GitHub Actions Linux machine, after a few installs" }
           - { os: windows-latest, name: windows, says: "A real clean-up on a GitHub Actions Windows PC" }
     defaults:
       run:
@@ -161,6 +162,13 @@ jobs:
       - name: "Windows: a pseudo console to film in"
         if: runner.os == 'Windows'
         run: python -m pip install --quiet pywinpty
+      # A fresh Linux runner keeps its tools outside the home folder, so there is nothing to
+      # clean. Use it a little first, as anyone would: real installs fill pip's and npm's caches.
+      - name: "Linux: install a few packages first"
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip download --quiet --dest "$RUNNER_TEMP/wheels" numpy pandas matplotlib scipy
+          npm cache add react react-dom next typescript esbuild > /dev/null
       - name: Free space before
         run: df -h "$HOME"
       - name: Clean up this machine for real, on film

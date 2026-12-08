@@ -1,16 +1,16 @@
 # Raccoon
 
-> A terminal cleanup tool for macOS. It asks one question, gathers caches, stale `node_modules`, old build output and leftover installers into a "can", and deletes nothing until the user confirms. Python 3.9+, standard library only, no network access. AGPL-3.0.
+> A terminal cleanup tool for macOS, Linux and Windows. It asks one question, gathers caches, stale `node_modules`, old build output and leftover installers into a "can", and deletes nothing until the user confirms. Python 3.9+, standard library only, no network access. AGPL-3.0.
 
 Notes for agents:
 
 - Install: `uv tool install git+https://github.com/jakemanger/raccoon` or `pipx install git+https://github.com/jakemanger/raccoon`. The package is `raccoon-clean`; the commands are `raccoon` and `racoon`.
 - `raccoon` is interactive and needs a terminal. Deleting always takes the user's confirmation; no flag skips it. Suggest the user runs it rather than running it for them.
 - `raccoon --list` is read-only and non-interactive: it prints what would go in the can, grouped by kind, with sizes and paths, and exits 0. Safe to run.
-- `--level` picks how much: `quick` (app caches and logs), `dev`, the default for `--list` (also `node_modules`, virtualenvs and build output untouched for 14 days, package-manager and Xcode caches), `all` (also old installers, AI model caches, test-tool browsers, other `~/.cache` folders; 3 days instead of 14), `deep` (also lists the biggest things in the home folder; takes a minute or two).
-- Big things found by `deep` are only removed if the user picks them, and they go to the Trash.
-- Never touched: documents, photos, source code, app data, iCloud and cloud-storage folders, caches of running apps, recently active projects, projects that installed tools run from, and coding-agent checkouts themselves.
-- macOS only. On Linux and Windows it prints a message and exits with status 1.
+- `--level` picks how much: `quick` (app and browser caches, logs, and on Windows temporary files older than 7 days), `dev`, the default for `--list` (also `node_modules`, virtualenvs and build output untouched for 14 days, package-manager caches, Xcode's on macOS), `all` (also old installers, AI model caches, test-tool browsers, other `~/.cache` folders; 3 days instead of 14), `deep` (also lists the biggest things in the home folder; takes a minute or two).
+- Big things found by `deep` are only removed if the user picks them, and they go to the Trash (the freedesktop Trash on Linux, the Recycle Bin on Windows).
+- Never touched: documents, photos, source code, app data, iCloud, OneDrive and other cloud-storage folders, caches of running apps, files another program has open, recently active projects, projects that installed tools run from, and coding-agent checkouts themselves. Symlinks and Windows junctions are never followed.
+- Where it looks: `~/Library` on macOS; `~/.cache` and `~/.config` on Linux; `AppData` on Windows; project folders anywhere in the home folder on all three. On other systems it prints a message and exits with status 1.
 
 ## Docs
 
@@ -25,4 +25,5 @@ Notes for agents:
 
 ## Optional
 
-- [Tests](https://github.com/jakemanger/raccoon/tree/main/tests): unit tests, and end-to-end runs in a pseudo-terminal against throwaway home folders
+- [system.py](https://raw.githubusercontent.com/jakemanger/raccoon/main/raccoon/system.py): what differs between macOS, Linux and Windows
+- [Tests](https://github.com/jakemanger/raccoon/tree/main/tests): unit tests, and end-to-end runs in a pseudo-terminal against throwaway home folders, on macOS, Linux and Windows

@@ -1,5 +1,6 @@
 """The deep look: what counts as big, what is offered, and what is only pointed at."""
 import os
+import pathlib
 import tempfile
 import threading
 import unittest
@@ -124,7 +125,7 @@ class DeepLookTest(unittest.TestCase):
         age(quiet, 100)
         write(f"{mono}/README.md", "committed to today")
         s, items, offers, _ = deep(self.h)
-        self.assertIn(f"{quiet}/node_modules", s.ctx.spared, "the repo is live, so its dependencies stay")
+        self.assertIn(N(f"{quiet}/node_modules"), s.ctx.spared, "the repo is live, so its dependencies stay")
         self.assertNotIn("projects/mono/packages/quiet", offers)
         self.assertFalse([o for o in offers.values() if "whole project" in o.reason], list(offers))
         self.assertFalse([o for o in offers if "node_modules" in o], list(offers))
@@ -184,8 +185,10 @@ class DeepLookTest(unittest.TestCase):
         for n in range(5):
             blob(f"{tool}/src/part-{n}.bin", 1)
         age(tool, 400)
-        sp = f"{self.h}/.local/pipx/venvs/mytool/lib/python3.12/site-packages/mytool-1.0.dist-info"
-        write(f"{sp}/direct_url.json", f'{{"url": "file://{tool}", "dir_info": {{"editable": true}}}}')
+        venv = "pipx/venvs/mytool/Lib" if WINDOWS else ".local/pipx/venvs/mytool/lib/python3.12"
+        sp = f"{self.h}/{venv}/site-packages/mytool-1.0.dist-info"
+        url = pathlib.Path(N(tool)).as_uri()          # file:///C:/... on Windows
+        write(f"{sp}/direct_url.json", f'{{"url": "{url}", "dir_info": {{"editable": true}}}}')
         _, _, offers, _ = deep(self.h)
         self.assertNotIn("projects/mytool", offers)
 

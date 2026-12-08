@@ -1115,7 +1115,7 @@ def main() -> None:
             print(f"{label}: {shape.cols}x{shape.rows} terminal")
             rec = record(steps, shape, look, hide, real=args.real)
             lines = screen_text(rec, shape)
-            with open(stem + ".screen.txt", "w") as fh:
+            with open(stem + ".screen.txt", "w", encoding="utf-8") as fh:
                 fh.write("\n".join(lines) + "\n")
             bad = audit(lines, hide)
             if bad:

@@ -85,17 +85,37 @@ def blob(path: str, mb: float, age_days: float | None = None) -> str:
     return path
 
 
-_NOFOLLOW = os.utime in os.supports_follow_symlinks
+def _date_windows(path: str, t: float) -> None:
+    """Windows: set when a file (or a link itself) was made and last changed. Python can't
+    date a link there, and since 3.12 it reports the creation time, which raccoon reads."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    write_attributes, share_all, open_existing = 0x100, 7, 3
+    folders_and_links = 0x02000000 | 0x00200000       # BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+    h = k32.CreateFileW(path, write_attributes, share_all, None, open_existing, folders_and_links, None)
+    if h in (None, ctypes.c_void_p(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    ticks = int(t * 10_000_000) + 116444736000000000
+    when = wintypes.FILETIME(ticks & 0xFFFFFFFF, ticks >> 32)
+    try:
+        if not k32.SetFileTime(h, ctypes.byref(when), ctypes.byref(when), ctypes.byref(when)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        k32.CloseHandle(h)
 
 
 def age(path: str, days: float) -> None:
     t = time.time() - days * DAY
 
     def touch(p: str) -> None:
-        if _NOFOLLOW:
+        if WINDOWS:
+            _date_windows(p, t)
+        else:
             os.utime(p, (t, t), follow_symlinks=False)
-        elif not os.path.islink(p):      # Windows can't date a link itself: leave it be
-            os.utime(p, (t, t))
 
     for root, dirs, files in os.walk(path, topdown=False):
         for n in files + dirs:
@@ -109,8 +129,10 @@ def quarantine(path: str) -> str:
         subprocess.run(["/usr/bin/xattr", "-w", "com.apple.quarantine", "0083;6720a000;Safari;", path],
                        check=True)
     elif WINDOWS:
+        st = os.stat(path)
         with open(path + ":Zone.Identifier", "w") as fh:
             fh.write("[ZoneTransfer]\nZoneId=3\nHostUrl=https://example.com/setup\n")
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))     # writing the mark changes the date
     else:
         os.setxattr(path, "user.xdg.origin.url", b"https://example.com/old-installer.deb")
     return path
