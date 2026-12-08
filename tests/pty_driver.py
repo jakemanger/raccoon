@@ -134,6 +134,7 @@ class Session:
             if pid:
                 self.read(0.2)
                 return os.waitstatus_to_exitcode(status)
+        last = self.screen_text()
         os.kill(self.pid, 9)
         os.waitpid(self.pid, 0)
-        raise TimeoutError("raccoon did not exit")
+        raise TimeoutError(f"raccoon did not exit. The screen showed:\n{last}")

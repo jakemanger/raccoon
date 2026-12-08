@@ -11,6 +11,8 @@ from .fmt import human, plural, tilde
 from .clean import disk_used
 from .rules import ALL, CATEGORIES, CATEGORY, DEEP, DEV, ORDER, QUICK, RunningApps, preload_app_names
 from .scan import Scanner
+from .system import COMPUTER, OS_NAME, TRASH, WINDOWS
+from .term import enable_windows_colours
 
 LEVELS = {"quick": QUICK, "dev": DEV, "all": ALL, "deep": DEEP}
 
@@ -29,6 +31,8 @@ def _paint(text: str, rgb: tuple | None, enabled: bool, bold: bool = False) -> s
 def list_mode(home: str, level: int) -> int:
     """Print what would go in the can. Read-only: nothing is touched."""
     color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    if color:
+        enable_windows_colours()
     dim = (130, 136, 146)
     started = time.monotonic()
     scanner = Scanner(home, level, running=RunningApps()).start()
@@ -53,7 +57,7 @@ def list_mode(home: str, level: int) -> int:
         print()
         print(_paint(f"{cat.title:<40}{human(sum(i.size for i in scanner.offers)):>10}", cat.color, color, True))
         print(_paint("  Not in the can. Pick any of these on the 'Look inside' screen; picked ones go to "
-                     "the Trash.", dim, color))
+                     f"the {TRASH}.", dim, color))
         for i in scanner.offers:
             age = (f"untouched {plural(int(i.idle_days), 'day')}"
                    if i.idle_days is not None and i.idle_days >= 1 else "")
@@ -71,13 +75,13 @@ def list_mode(home: str, level: int) -> int:
         line = f"Your home folder holds {human(s.total)}"
         if used > s.total:
             line += (f" of the {human(used)} in use on this disk. The other {human(used - s.total)} is "
-                     "macOS, apps and tools outside your home folder, which Raccoon doesn't touch.")
+                     f"{OS_NAME}, apps and tools outside your home folder, which Raccoon doesn't touch.")
         else:
             line += "."
         print(_paint(line, None, color, True))
         if s.unreadable:
             print(_paint(f"{plural(s.unreadable, 'folder or file', 'folders or files')} couldn't be read "
-                         "(kept private by macOS, or a path too long), so their sizes aren't counted.",
+                         f"(kept private by {OS_NAME}, or a path too long), so their sizes aren't counted.",
                          dim, color))
     if held:
         print()
@@ -108,7 +112,7 @@ def _raise_open_file_limit() -> None:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="raccoon",
-        description="A trash panda that cleans up your Mac. Asks one question, gathers caches "
+        description=f"A trash panda that cleans up your {COMPUTER}. Asks one question, gathers caches "
                     "and build clutter into its can, and deletes nothing until you say so.",
     )
     parser.add_argument("--list", action="store_true",
@@ -122,6 +126,13 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--demo", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--version", action="version", version=f"raccoon {__version__}")
     args = parser.parse_args(argv)
+    if WINDOWS:
+        # Piped output on Windows uses an old code page that lacks some of the symbols.
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.reconfigure(errors="replace")
+            except (AttributeError, ValueError):
+                pass
 
     home = os.path.realpath(os.path.expanduser(args.home or "~"))
     _raise_open_file_limit()

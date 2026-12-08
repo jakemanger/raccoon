@@ -1,5 +1,6 @@
-# Tests on every push and pull request. A tag like v0.2.1 also publishes a GitHub release,
-# but only when the tests pass and the built package installs and runs on Mac, Linux and Windows.
+# Tests on every push and pull request, on macOS, Linux and Windows. A tag like v0.2.1 also
+# films Raccoon cleaning up each machine for real, then publishes a GitHub release, but only
+# when the tests pass and the built package installs, runs and cleans on all three.
 name: Test and release
 
 on:
@@ -13,21 +14,34 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
   test:
-    name: Tests on macOS (${{ matrix.python }}, ${{ matrix.part }})
-    runs-on: macos-latest
+    name: Tests on ${{ matrix.os }} (Python ${{ matrix.python }}, ${{ matrix.part }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
-        # "system" is the Python 3.9 that comes with Apple's command line tools: what most people have.
-        python: [system, "3.13"]
-        # The end-to-end runs drive the real program in a terminal; they run beside the rest.
-        part: [end-to-end, rest]
+        include:
+          # "system" is the Python 3.9 that comes with Apple's command line tools: what most Macs have.
+          - { os: macos-latest, python: system, part: end-to-end }
+          - { os: macos-latest, python: system, part: rest }
+          - { os: macos-latest, python: "3.13", part: end-to-end }
+          - { os: macos-latest, python: "3.13", part: rest }
+          # And the Python that comes with Ubuntu.
+          - { os: ubuntu-latest, python: system, part: end-to-end }
+          - { os: ubuntu-latest, python: system, part: rest }
+          - { os: ubuntu-latest, python: "3.13", part: end-to-end }
+          - { os: ubuntu-latest, python: "3.13", part: rest }
+          # Windows has no pseudo-terminals for the end-to-end runs; the film job drives it instead.
+          - { os: windows-latest, python: "3.9", part: rest }
+          - { os: windows-latest, python: "3.13", part: rest }
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -43,22 +57,17 @@ jobs:
           "$PY" -m unittest discover -s tests -p "$PATTERN"
 
   build:
-    name: Build the package
+    name: Build raccoon.pyz
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - name: Build the wheel and source archive
-        run: |
-          python -m pip install --quiet build
-          python -m build
+      - name: Build the one-file program and its checksum
+        run: python3 tools/build_pyz.py --out dist
       - name: Check the tag matches the version
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          version=$(python -c "import re; print(re.search(r'__version__ = \"(.+?)\"', open('raccoon/__init__.py').read())[1])")
+          version=$(python3 -c "import re; print(re.search(r'__version__ = \"(.+?)\"', open('raccoon/__init__.py').read())[1])")
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "::error::Tag $GITHUB_REF_NAME doesn't match version $version in raccoon/__init__.py"
             exit 1
@@ -69,18 +78,114 @@ jobs:
           path: dist/
 
   install:
-    name: Package on ${{ matrix.os }}
+    name: Install on ${{ matrix.name }}
     needs: build
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
+        include:
+          - { os: macos-latest, name: macOS }
+          - { os: ubuntu-latest, name: Linux }
+          - { os: windows-latest, name: Windows }
+          - { os: windows-latest, name: Windows without Python, python: own }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Install with install.sh, as the README says
+        if: runner.os != 'Windows'
+        env:
+          RACCOON_FROM: ${{ github.workspace }}/dist
+        run: |
+          sh install.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install with install.ps1, as the README says
+        if: runner.os == 'Windows'
+        shell: powershell
+        env:
+          RACCOON_FROM: ${{ github.workspace }}\dist
+          RACCOON_PYTHON: ${{ matrix.python }}
+        run: |
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          $bin = "$env:LOCALAPPDATA\raccoon\bin"
+          Get-Content "$bin\raccoon.cmd"
+          $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+          $path = $key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+          if (-not (($path -split ';') -contains $bin)) { throw "Not on the user's PATH: $path" }
+          if ($env:RACCOON_PYTHON -eq 'own' -and -not (Test-Path "$env:LOCALAPPDATA\raccoon\python\python.exe")) { throw 'No private Python' }
+          Add-Content -Path $env:GITHUB_PATH -Value $bin -Encoding Ascii
+      - name: Runs, finds an app's cache, sizes a home folder in worker processes, deletes nothing
+        if: runner.os != 'Windows'
+        env:
+          CACHE: ${{ runner.os == 'macOS' && 'Library/Caches/com.example.app' || '.cache/example-app' }}
+        run: |
+          home="$RUNNER_TEMP/home"
+          mkdir -p "$home/$CACHE"
+          head -c 3000000 /dev/urandom > "$home/$CACHE/data"
+          for top in projects models media; do mkdir -p "$home/$top/a"; head -c 2000000 /dev/urandom > "$home/$top/a/data"; done
+          raccoon --version
+          racoon --version
+          out=$(raccoon --list --level quick --home "$home")
+          echo "$out"
+          grep -q "Raccoon would put 3.0 MB in the can" <<<"$out"
+          out=$(RACCOON_BIG_MB=1 raccoon --list --level deep --home "$home")
+          echo "$out"
+          grep -q "models" <<<"$out"
+          test -f "$home/$CACHE/data"
+      - name: Runs, finds an app's cache, sizes a home folder in worker processes, deletes nothing
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $home_ = Join-Path $env:RUNNER_TEMP 'home'
+          $cache = Join-Path $home_ 'AppData\Local\Google\Chrome\User Data\Default\Cache'
+          $bytes = New-Object byte[] 3000000
+          (New-Object Random).NextBytes($bytes)
+          New-Item -ItemType Directory -Force $cache | Out-Null
+          [IO.File]::WriteAllBytes("$cache\data", $bytes)
+          foreach ($top in 'projects', 'models', 'media') {
+            New-Item -ItemType Directory -Force "$home_\$top\a" | Out-Null
+            [IO.File]::WriteAllBytes("$home_\$top\a\data", $bytes)
+          }
+          raccoon --version; if ($LASTEXITCODE) { throw 'raccoon failed' }
+          racoon --version; if ($LASTEXITCODE) { throw 'racoon failed' }
+          $out = raccoon --list --level quick --home $home_ | Out-String
+          $out
+          if ($out -notmatch 'Raccoon would put 3.0 MB in the can') { throw "Didn't find the cache" }
+          $env:RACCOON_BIG_MB = '1'
+          $out = raccoon --list --level deep --home $home_ | Out-String
+          $out
+          if ($LASTEXITCODE -or $out -notmatch 'models') { throw 'The deep look failed' }
+          if (-not (Test-Path "$cache\data")) { throw 'The list deleted something' }
+      - name: What it would gather on this machine (read-only)
+        if: runner.os != 'Windows'
+        run: raccoon --list --level all
+      - name: What it would gather on this machine (read-only)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: raccoon --list --level all
+
+  film:
+    name: Real clean-up on ${{ matrix.os }}
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, name: macos, says: "A real clean-up on a GitHub Actions Mac" }
+          - { os: ubuntu-latest, name: linux, says: "A real clean-up on a GitHub Actions Linux machine, after a few installs" }
+          - { os: windows-latest, name: windows, says: "A real clean-up on a GitHub Actions Windows PC" }
     defaults:
       run:
         shell: bash
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: dist
@@ -88,39 +193,49 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: Install the wheel into a clean environment
+      - name: Install with install.sh, as the README says
+        if: runner.os != 'Windows'
+        env:
+          RACCOON_FROM: ${{ github.workspace }}/dist
         run: |
-          python -m venv venv
-          if [ -d venv/Scripts ]; then bin="$PWD/venv/Scripts"; else bin="$PWD/venv/bin"; fi
-          echo "BIN=$bin" >> "$GITHUB_ENV"
-          "$bin/python" -m pip install --quiet dist/*.whl
-      - name: "macOS: runs, and --list deletes nothing"
-        if: runner.os == 'macOS'
+          sh install.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install with install.ps1, as the README says
+        if: runner.os == 'Windows'
+        shell: powershell
+        env:
+          RACCOON_FROM: ${{ github.workspace }}\dist
         run: |
-          home="$RUNNER_TEMP/home"
-          mkdir -p "$home/Library/Caches/com.example.app"
-          head -c 3000000 /dev/urandom > "$home/Library/Caches/com.example.app/data"
-          "$BIN/raccoon" --version
-          "$BIN/racoon" --version
-          out=$("$BIN/raccoon" --list --level quick --home "$home")
-          echo "$out"
-          grep -q "Raccoon would put 3.0 MB in the can" <<<"$out"
-          test -f "$home/Library/Caches/com.example.app/data"
-      - name: "Linux and Windows: says it's macOS only and stops"
-        if: runner.os != 'macOS'
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:LOCALAPPDATA\raccoon\bin" -Encoding Ascii
+      - name: "Windows: a pseudo console to film in"
+        if: runner.os == 'Windows'
+        run: python -m pip install --quiet pywinpty
+      # A fresh Linux runner keeps its tools outside the home folder, so there is nothing to
+      # clean. Use it a little first, as anyone would: real installs fill pip's and npm's caches.
+      - name: "Linux: install a few packages first"
+        if: runner.os == 'Linux'
         run: |
-          set +e
-          out=$("$BIN/raccoon" --list 2>&1)
-          code=$?
-          set -e
-          echo "$out"
-          test "$code" -eq 1
-          grep -q "only runs on macOS" <<<"$out"
+          python -m pip download --quiet --dest "$RUNNER_TEMP/wheels" numpy pandas matplotlib scipy
+          npm cache add react react-dom next typescript esbuild > /dev/null
+      - name: Free space before
+        run: df -h "$HOME"
+      - name: Clean up this machine for real, on film
+        run: >-
+          python tools/film.py --real --take everything --aspect 16:9 --no-video --keep-recording
+          --say "${{ matrix.says }}" --name "raccoon-real-${{ matrix.name }}" --out "$RUNNER_TEMP/film"
+      - name: Free space after
+        run: df -h "$HOME"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: film-${{ matrix.name }}
+          path: ${{ runner.temp }}/film/
 
   release:
     name: Publish the release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, install]
+    needs: [test, install, film]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -137,5 +252,6 @@ jobs:
           gh release create "$GITHUB_REF_NAME" dist/*
           --repo "$GITHUB_REPOSITORY"
           --title "Raccoon $GITHUB_REF_NAME"
+          --notes "Before this release was published, it cleaned up a fresh GitHub Actions Mac, Linux machine and Windows PC for real, on film: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           --generate-notes
           --verify-tag

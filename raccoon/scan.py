@@ -9,18 +9,19 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import big, rules
 from .fmt import tilde
-from .rules import DEEP, Context, Item, RunningApps
+from .rules import DAY, DEEP, Context, Item, RunningApps
+from .system import is_link, share, walk_into
 
 MIN_SIZE = 1_000_000  # ignore anything under 1 MB; it isn't worth a line in the can
 
 
-def measure(path: str, dev: int | None = None) -> tuple[int, int]:
+def measure(path: str, dev: int | None = None, older_than: float | None = None) -> tuple[int, int]:
     """Bytes on disk and file count, without following links or leaving the volume.
 
     Uses allocated blocks rather than logical size, so sparse, compressed and
     iCloud-evicted files count for what they actually occupy. Hard-linked files
     count a 1/nlink share, so trees that share files (Cargo, pnpm) aren't
-    double counted.
+    double counted. With `older_than` (a time), only files last changed before it count.
     """
     try:
         st = os.lstat(path)
@@ -46,18 +47,16 @@ def measure(path: str, dev: int | None = None) -> tuple[int, int]:
                     s = e.stat(follow_symlinks=False)
                 except OSError:
                     continue
-                if stat.S_ISDIR(s.st_mode):
-                    if s.st_dev == dev:
+                if stat.S_ISDIR(s.st_mode) and not is_link(s):
+                    if walk_into(s, dev):
                         stack.append(e.path)
-                else:
+                elif older_than is None or s.st_mtime < older_than:
                     total += _share(s)
                     files += 1
     return int(total), files
 
 
-def _share(st: os.stat_result) -> float:
-    blocks = st.st_blocks * 512
-    return blocks / st.st_nlink if st.st_nlink > 1 else blocks
+_share = share
 
 
 def _floor(env: str, default: float) -> float:
@@ -135,11 +134,12 @@ class Scanner:
             parent = os.stat(os.path.dirname(item.path))
         except OSError:
             return
-        if stat.S_ISLNK(st.st_mode) or st.st_dev != parent.st_dev:
+        if is_link(st) or st.st_dev != parent.st_dev:
             return  # links and mount points are never candidates
         item.dev, item.ino = st.st_dev, st.st_ino
         item.is_dir = stat.S_ISDIR(st.st_mode)
-        item.size, item.files = measure(item.path, st.st_dev)
+        older = self.ctx.now - item.min_age_days * DAY if item.min_age_days else None
+        item.size, item.files = measure(item.path, st.st_dev, older)
         self._measured[item.path] = item.size   # the deep look takes this off the folders above it
         if item.size >= self.min_size and not self.ctx.stop.is_set():
             self.events.put(("held" if item.held_by else "item", item))

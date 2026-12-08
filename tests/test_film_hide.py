@@ -3,6 +3,9 @@ import os
 import sys
 import unittest
 
+if sys.platform == "win32":
+    raise unittest.SkipTest("the filming tools run on macOS and Linux")
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
 
 import film_hide  # noqa: E402

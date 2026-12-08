@@ -4,6 +4,7 @@ import tempfile
 import time
 import unittest
 
+from raccoon.clean import trash_folder
 from raccoon.demo import DemoRemover
 from raccoon.rules import Item
 
@@ -39,7 +40,7 @@ class DemoRemoverTest(unittest.TestCase):
         self.assertEqual(r.removed_bytes, erased.size + trashed.size)
         self.assertEqual(r.trashed_bytes, trashed.size)
         self.assertEqual(r.free_after - r.free_before, erased.size)
-        self.assertEqual(r.landed, [(trashed, os.path.join(self.home, ".Trash", "Old footage"))])
+        self.assertEqual(r.landed, [(trashed, os.path.join(trash_folder(self.home), "Old footage"))])
 
 
 if __name__ == "__main__":
