@@ -91,6 +91,18 @@ class RemoveTest(unittest.TestCase):
             with self.assertRaises(Refused, msg=rel):
                 validate(item_for(f"{self.home}/{rel}"), self.home)
 
+    def test_old_temporary_files_may_go_but_the_folder_never_does(self):
+        temp = f"{self.home}/AppData/Local/Temp"
+        old = blob(f"{temp}/setup-123/log.txt", 1, age_days=30)
+        new = blob(f"{temp}/today.tmp", 1)
+        for whole in (item_for(temp), item_for(temp, keep_root=True)):
+            with self.assertRaises(Refused):
+                validate(whole, self.home)       # removing it, or emptying it all, is refused
+        remove_item(item_for(temp, keep_root=True, min_age_days=7), self.home)
+        self.assertFalse(os.path.exists(old))
+        self.assertTrue(os.path.exists(new))
+        self.assertTrue(os.path.isdir(temp))
+
     def test_read_only_trees_are_removed(self):
         d = f"{self.home}/go/pkg/mod/example.com/m@v1"
         blob(f"{d}/sub/f.go", 1)

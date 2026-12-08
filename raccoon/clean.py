@@ -51,6 +51,9 @@ PROTECTED = (
     "AppData/Local/Microsoft", "AppData/Roaming/Microsoft", "OneDrive", "Favorites", "Links",
     "Saved Games", "Searches", "Contacts", "3D Objects",
 )
+# Protected folders whose old files may go, the folder itself staying: Windows' temporary
+# files. Only an item that keeps the folder and asks for a minimum age gets past.
+EMPTY_OLD = ("AppData/Local/Temp",)
 # Synced folders, where a delete reaches every device.
 _SYNCED = ("Library/Mobile Documents/", "Library/CloudStorage/", "OneDrive/", "OneDrive - ", "Dropbox/",
            "Google Drive/", "iCloudDrive/")
@@ -72,7 +75,9 @@ def validate(item: Item, home: str) -> os.stat_result:
         raise Refused("outside your home folder")
     rel = path[len(home) + 1:].replace(os.sep, "/")
     folded = rel.casefold() if WINDOWS else rel
-    if folded in ((p.casefold() for p in PROTECTED) if WINDOWS else PROTECTED) \
+    emptied_only = (item.keep_root and item.min_age_days
+                    and folded in ((p.casefold() for p in EMPTY_OLD) if WINDOWS else EMPTY_OLD))
+    if (folded in ((p.casefold() for p in PROTECTED) if WINDOWS else PROTECTED) and not emptied_only) \
             or folded.startswith(tuple(s.casefold() for s in _SYNCED) if WINDOWS else _SYNCED):
         raise Refused("a protected folder")
     if not _same_path(os.path.realpath(path), path):
@@ -428,8 +433,8 @@ def _long(path: str) -> str:
 
 
 def _leave_be(e: OSError) -> bool:
-    """Open in another program, or a folder something is still in: it stays."""
-    return getattr(e, "winerror", None) in (*_IN_USE, 145) or e.errno in (errno.ENOTEMPTY, errno.EEXIST)
+    """Open in another program, another account's, or a folder something is still in: it stays."""
+    return getattr(e, "winerror", None) in (*_IN_USE, 5, 145) or e.errno in (errno.ENOTEMPTY, errno.EEXIST)
 
 
 def _remove_windows(item: Item, progress, older: float | None) -> None:
@@ -470,8 +475,13 @@ def _remove_windows(item: Item, progress, older: float | None) -> None:
                 raise Refused("replaced since it was scanned")
             continue    # changed while we worked: leave it
         todo.append((folder, True))
-        with os.scandir(folder) as it:
-            entries = list(it)
+        try:
+            with os.scandir(folder) as it:
+                entries = list(it)
+        except OSError as e:
+            if folder == root or not _leave_be(e):
+                raise
+            continue        # a folder this account may not open: left as it is
         for e in entries:
             child = os.path.join(folder, e.name)
             try:

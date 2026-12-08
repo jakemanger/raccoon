@@ -1087,6 +1087,7 @@ def main() -> None:
     sys.stdout.reconfigure(line_buffering=True)     # progress shows even when piped to a log
     if args.render:
         rec, shape, look = load_recording(args.render, not args.no_captions)
+        os.makedirs(args.out, exist_ok=True)
         stem = os.path.join(args.out, args.name or os.path.basename(os.path.splitext(args.render)[0]))
         if args.sheet:
             sheet(rec, shape, look, "raccoon", stem + ".sheet.jpg")
