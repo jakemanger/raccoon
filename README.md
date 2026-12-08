@@ -7,7 +7,7 @@ A trash panda that cleans up your computer from the terminal. Mac, Linux and Win
 Raccoon asks one question, then tosses caches, stale `node_modules` and old build
 folders into its can while you watch. **Nothing is deleted until you say so.**
 
-https://github.com/user-attachments/assets/6ac88a1d-c385-4fa8-a73d-a439f128e55c
+[Watch the 46-second demo](https://github.com/user-attachments/assets/6ac88a1d-c385-4fa8-a73d-a439f128e55c)
 
 ## Install
 
