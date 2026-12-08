@@ -61,7 +61,7 @@ class RemoveTest(unittest.TestCase):
         d = f"{self.home}/p/target"
         blob(f"{d}/x", 1)
         item = item_for(d)
-        shutil.rmtree(d)
+        os.rename(d, f"{d}-was")       # kept until the new one exists, so no inode is reused
         blob(f"{d}/y", 1)  # same path, different folder
         with self.assertRaises(Refused):
             remove_item(item, self.home)
@@ -219,7 +219,7 @@ class TrashTest(unittest.TestCase):
         d = f"{self.home}/Movies/Recordings"
         blob(f"{d}/take-1.mov", 1)
         item = self.big(d)
-        shutil.rmtree(d)
+        os.rename(d, f"{d}-was")       # kept until the new one exists, so no inode is reused
         blob(f"{d}/a-different-folder.mov", 1)
         with self.assertRaises(Refused):
             trash_item(item, self.home)
@@ -298,6 +298,7 @@ class TrashTest(unittest.TestCase):
         d = f"{self.home}/Movies/Old take 1"
         blob(f"{d}/take.mov", 1)
         earlier = f"{self.home}/.local/share/Trash/info/Old take 1.trashinfo"
+        os.makedirs(os.path.dirname(earlier), exist_ok=True)
         with open(earlier, "w") as fh:
             fh.write("[Trash Info]\nPath=/somewhere/else\n")       # a name already taken
         where = trash_item(self.big(d), self.home)
@@ -340,7 +341,7 @@ class RecycleBinTest(unittest.TestCase):
         d = f"{self.home}/Videos/Recordings"
         blob(f"{d}/take-1.mov", 1)
         item = self.big(d)
-        shutil.rmtree(d)
+        os.rename(d, f"{d}-was")       # kept until the new one exists, so no inode is reused
         blob(f"{d}/a-different-folder.mov", 1)
         with self.assertRaises(Refused):
             trash_item(item, self.home)
@@ -357,8 +358,11 @@ class DeepAndOddTest(unittest.TestCase):
 
     def _deep(self, root, depth):
         if WINDOWS:
-            leaf = "\\\\?\\" + os.path.normpath(root) + "\\d" * depth
-            os.makedirs(leaf)
+            os.makedirs(root)
+            leaf = "\\\\?\\" + os.path.normpath(root)
+            for _ in range(depth):          # one at a time: makedirs recurses once per level
+                leaf += "\\d"
+                os.mkdir(leaf)
             with open(leaf + "\\leaf", "wb") as fh:
                 fh.write(b"x" * 10000)
             return

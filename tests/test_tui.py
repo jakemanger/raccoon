@@ -4,7 +4,9 @@ from raccoon import tui
 from raccoon.canvas import Canvas
 from raccoon.rules import DEEP, DEV, Item
 
-from helpers import FakeRemover, FakeScanner
+from helpers import MAC, FakeRemover, FakeScanner
+
+T = tui.THE_TRASH       # the Trash, or the Recycle Bin on Windows
 
 DT = 1 / 30
 
@@ -193,7 +195,7 @@ class BigThingsTest(unittest.TestCase):
         h.app.key("down")                  # from "Developer clutter too" to "Everything"
         h.app.key("down")                  # and on to the new one
         h.run(0.6)
-        self.assertIn("go to the Trash", h.screen())
+        self.assertIn(f"go to {T}", h.screen())
         h.app.key("enter")
         self.assertEqual(h.app.level, DEEP)
 
@@ -211,7 +213,7 @@ class BigThingsTest(unittest.TestCase):
         h.run(1.0)
         h.app.key("x")
         self.assertEqual(len(h.app.summary), 1, h.app.summary)
-        self.assertNotIn("Trash", " ".join(h.app.summary))
+        self.assertNotIn(tui.TRASH, " ".join(h.app.summary))
 
     def test_picking_one_sends_it_to_the_trash(self):
         h = Harness(level=DEEP, offers=big_things()).until("ready").run(0.7)
@@ -224,11 +226,11 @@ class BigThingsTest(unittest.TestCase):
         self.assertIn("Space puts it in the can", h.screen())
         h.app.key("space")
         h.run(0.1)
-        self.assertIn("to the Trash", h.screen())
+        self.assertIn(f"to {T}", h.screen())
         self.assertIn("1 of 2 picked", h.screen())
         h.app.key("enter")                 # back to the can
         h.run(0.7)
-        self.assertIn("go to the Trash", h.screen())
+        self.assertIn(f"go to {T}", h.screen())
         h.app.key("enter")                 # Yes, empty it
         h.until("done").run(1.0)
         emptied = h.removers[0].items
@@ -236,12 +238,12 @@ class BigThingsTest(unittest.TestCase):
         self.assertEqual([i.label for i in emptied if i.trash], ["models/llama.gguf"])
         done = h.screen()
         self.assertIn("5.6 GB gone", done, "only what was erased counts as gone")
-        self.assertIn("6.0 GB more is in the Trash", done)
+        self.assertIn(f"6.0 GB more is in {T}", done)
         self.assertIn("cleared out", done)
         self.assertNotIn("removed", done)
         h.app.key("x")
         self.assertIn("emptied the can", h.app.summary[0])
-        self.assertIn("Moved 1 big thing (6.0 GB) to the Trash", h.app.summary[1])
+        self.assertIn(f"Moved 1 big thing (6.0 GB) to {T}", h.app.summary[1])
 
     def test_keys_still_on_their_way_from_the_list_cannot_empty_the_can(self):
         h = Harness(level=DEEP, offers=big_things()).until("ready").run(0.7)
@@ -276,9 +278,10 @@ class BigThingsTest(unittest.TestCase):
         h.until("done").run(1.0)
         h.app.key("x")
         text = "\n".join(h.app.summary)
-        self.assertIn("Moved 2 big things (22.0 GB) to the Trash", text)
-        self.assertIn("~/models/llama.gguf  ->  llama.gguf in the Trash", text)
-        self.assertIn("~/Movies/Recordings  ->  Recordings in the Trash", text)
+        self.assertIn(f"Moved 2 big things (22.0 GB) to {T}", text)
+        if MAC:     # elsewhere the Trash itself remembers where things came from
+            self.assertIn("~/models/llama.gguf  ->  llama.gguf in the Trash", text)
+            self.assertIn("~/Movies/Recordings  ->  Recordings in the Trash", text)
 
     def test_b_jumps_to_the_big_things(self):
         h = Harness(level=DEEP, offers=big_things(), size=(100, 16)).until("ready").run(0.7)
@@ -324,11 +327,12 @@ class BigThingsTest(unittest.TestCase):
         h.app.key("enter")
         h.until("done").run(1.0)
         self.assertEqual([i.label for i in h.removers[0].items], ["Movies/Recordings"])
-        self.assertIn("moved to the Trash", h.screen())
+        self.assertIn(f"moved to {T}", h.screen())
         h.app.key("x")
-        self.assertEqual(len(h.app.summary), 2, h.app.summary)
-        self.assertIn("Moved 1 big thing (16.0 GB) to the Trash", h.app.summary[0])
-        self.assertIn("~/Movies/Recordings  ->  Recordings in the Trash", h.app.summary[1])
+        self.assertEqual(len(h.app.summary), 2 if MAC else 1, h.app.summary)
+        self.assertIn(f"Moved 1 big thing (16.0 GB) to {T}", h.app.summary[0])
+        if MAC:
+            self.assertIn("~/Movies/Recordings  ->  Recordings in the Trash", h.app.summary[1])
 
     def test_draws_at_every_size_with_big_things(self):
         for size in [(20, 8), (50, 16), (64, 22), (80, 24), (100, 34), (140, 50), (250, 70)]:

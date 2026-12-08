@@ -612,7 +612,7 @@ def find_big(s: Survey, *, now: float, covered: dict[str, int] | None = None, sp
 
     # Things in hidden places that are plainly yours to keep or drop.
     for rel, label, why, app in KNOWN_OFFERS:
-        path = os.path.join(home, rel)
+        path = os.path.join(home, *rel.split("/"))
         size = net.get(path, 0.0)
         if size < floor or explained(path):
             continue

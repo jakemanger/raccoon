@@ -15,7 +15,7 @@ from .clean import Remover, free_space
 from .fmt import ago, clean, fit, fit_path, human, plural, tilde
 from .rules import ALL, CATEGORIES, CATEGORY, DEEP, DEV, ORDER, QUICK, RunningApps
 from .scan import Scanner
-from .system import FILE_MANAGER, MAC, SHOW, TRASH, WINDOWS, reveal
+from .system import COMPUTER, FILE_MANAGER, MAC, SHOW, TRASH, WINDOWS, reveal
 
 THE_TRASH = f"the {TRASH}"
 
@@ -688,7 +688,7 @@ class Stage:
         r = self.remover
         lines = []
         if r is None:
-            lines.append("Raccoon found nothing worth cleaning. Your Mac is already tidy.")
+            lines.append(f"Raccoon found nothing worth cleaning. Your {COMPUTER} is already tidy.")
         else:
             trashed = getattr(r, "trashed_bytes", 0.0)
             moved = len(getattr(r, "trashed_items", ()))
@@ -957,7 +957,7 @@ class Stage:
 
         if self.phase == "nothing":
             a = ease_out(self.phase_t / 0.6)
-            c.text(cx + 1, y, "Nothing worth cleaning here. Your Mac is already tidy.", c.fade(th.text, a), bold=True)
+            c.text(cx + 1, y, f"Nothing worth cleaning here. Your {COMPUTER} is already tidy.", c.fade(th.text, a), bold=True)
             for i, line in enumerate(notes):
                 c.text(cx + 1, y + 1 + i, fit(line, cw - 1), c.fade(th.dim, a))
             c.text(cx + 1, y + 4, "press any key to leave", c.fade(th.faint, a))
