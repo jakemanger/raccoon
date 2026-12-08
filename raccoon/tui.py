@@ -112,10 +112,12 @@ class Choice:
 ASK_QUESTION = "How much should I clean up?"
 ASK_OPTIONS = [
     (QUICK, "Just the obvious stuff",
-     "App caches and old logs. Apps quietly rebuild these, so you won't notice they're gone."),
+     ("App caches, crash dumps and week-old temporary files" if WINDOWS else
+      "App caches and old logs" if MAC else "App and browser caches") +
+     ". Apps quietly rebuild these, so you won't notice they're gone."),
     (DEV, "Developer clutter too",
      "Also node_modules, build folders and virtualenvs from projects you haven't touched in "
-     "two weeks, plus Xcode leftovers and package-manager caches."),
+     f"two weeks, plus {'Xcode leftovers and ' if MAC else ''}package-manager caches."),
     (ALL, "Everything I can find",
      "Also old installers, unfinished downloads and AI model caches, and build folders "
      "nobody has rebuilt for three days."),
@@ -908,7 +910,8 @@ class Stage:
             consequence = "Deletes it for good. It all rebuilds or re-downloads when needed."
             frees = f"frees about {total}"
             if picked:
-                consequence = f"Clutter is deleted for good. Big things you picked go to {THE_TRASH}."
+                consequence = (f"Clutter is deleted for good. {'Picked things' if WINDOWS else 'Big things you picked'} "
+                               f"go to {THE_TRASH}.")     # "Recycle Bin" is longer: keep it on one line
                 rebuilt = self.total() - sum(i.size for i in picked)
                 frees = (f"frees about {human(rebuilt)}, and {human(sum(i.size for i in picked))} "
                          f"more once you empty {THE_TRASH}")
