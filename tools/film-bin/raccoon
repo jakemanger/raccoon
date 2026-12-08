@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""The `raccoon` a filmed take runs: this checkout's code, with private names hidden.
+
+tools/film.py puts this folder first on PATH, so the command typed on screen is
+still plain `raccoon`. With RACCOON_FILM_HIDE unset it is the program unchanged.
+"""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))          # tools/, for film_hide
+sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))   # the checkout, for raccoon
+
+# The guard matters: the deep look's worker processes load this file again, and
+# without it each of them would start the whole program on the same terminal.
+if __name__ == "__main__":
+    rules = os.environ.get("RACCOON_FILM_HIDE")
+    if rules:
+        import film_hide
+        film_hide.install(rules)
+
+    from raccoon.cli import main
+    main()
