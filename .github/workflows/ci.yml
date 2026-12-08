@@ -203,5 +203,6 @@ jobs:
           gh release create "$GITHUB_REF_NAME" dist/*
           --repo "$GITHUB_REPOSITORY"
           --title "Raccoon $GITHUB_REF_NAME"
+          --notes "Before this release was published, it cleaned up a fresh GitHub Actions Mac, Linux machine and Windows PC for real, on film: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           --generate-notes
           --verify-tag

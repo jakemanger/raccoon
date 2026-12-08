@@ -27,3 +27,4 @@ Notes for agents:
 
 - [system.py](https://raw.githubusercontent.com/jakemanger/raccoon/main/raccoon/system.py): what differs between macOS, Linux and Windows
 - [Tests](https://github.com/jakemanger/raccoon/tree/main/tests): unit tests, and end-to-end runs in a pseudo-terminal against throwaway home folders, on macOS, Linux and Windows
+- [Releases](https://github.com/jakemanger/raccoon/releases): the wheel and source package for each version; before publishing, the release workflow runs a real clean-up of a fresh GitHub Actions Mac, Linux machine and Windows PC

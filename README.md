@@ -96,8 +96,9 @@ uv tool uninstall raccoon-clean     # or: pipx uninstall raccoon-clean
 python3 -m unittest discover -s tests
 ```
 
-Every push is tested on macOS, Linux and Windows. Each release is filmed cleaning up a
-fresh GitHub Actions machine on all three before it's published.
+Every push is tested on macOS, Linux and Windows. Before a release is published, Raccoon
+cleans up a fresh GitHub Actions machine on all three, for real, on film. Watch it on the
+[Mac](docs/runner-macos.mp4), [Linux machine](docs/runner-linux.mp4) and [Windows PC](docs/runner-windows.mp4).
 
 ## License
 
