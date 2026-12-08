@@ -2,12 +2,12 @@
 
 A trash panda that cleans up your computer from the terminal. Mac, Linux and Windows.
 
-![Raccoon asks one question, tosses caches and stale build folders into its can, then empties it](docs/raccoon.gif)
+![Raccoon asks one question, gathers the junk it finds into its can, then empties it](docs/raccoon.gif)
 
-Raccoon asks one question, then tosses caches, stale `node_modules` and old build
-folders into its can while you watch. **Nothing is deleted until you say so.**
+Raccoon asks one question, then rummages through your computer for junk it can safely
+throw out and drops it all in its can while you watch. **Nothing is deleted until you say so.**
 
-https://github.com/user-attachments/assets/6ac88a1d-c385-4fa8-a73d-a439f128e55c
+[Watch the 46-second demo](https://github.com/user-attachments/assets/6ac88a1d-c385-4fa8-a73d-a439f128e55c)
 
 ## Install
 
@@ -24,8 +24,8 @@ irm https://raw.githubusercontent.com/jakemanger/raccoon/main/install.ps1 | iex
 ```
 
 It downloads one small file from the latest release, checks it, and adds a `raccoon`
-command. It runs on the Python that macOS and Linux already have; a Windows PC without
-Python gets a private copy of it.
+command. Raccoon runs on Python 3.9 or newer, which macOS and Linux already have. On a
+Windows PC without Python, it asks before installing Python from python.org.
 
 ## Use
 
