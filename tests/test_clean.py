@@ -4,16 +4,20 @@ import stat
 import tempfile
 import unittest
 
-from raccoon.clean import Refused, Remover, remove_item, validate
+from raccoon.clean import Refused, Remover, remove_item, trash_item, validate
 from raccoon.rules import Item
 
-from helpers import blob
+from helpers import L, WINDOWS, blob, linux_only, unix_only, windows_only
 
 
-def item_for(path, keep_root=False, category="builds"):
+def item_for(path, keep_root=False, category="builds", min_age_days=None):
     st = os.lstat(path)
     return Item(path, category, os.path.basename(path), "", keep_root=keep_root, dev=st.st_dev,
-                ino=st.st_ino, is_dir=stat.S_ISDIR(st.st_mode), size=1)
+                ino=st.st_ino, is_dir=stat.S_ISDIR(st.st_mode), size=1, min_age_days=min_age_days)
+
+
+def link_folder(target, link):
+    os.symlink(target, link, target_is_directory=True)
 
 
 class RemoveTest(unittest.TestCase):
@@ -37,7 +41,7 @@ class RemoveTest(unittest.TestCase):
         self.assertGreater(sum(seen), 2_900_000)
 
     def test_keep_root_empties_but_keeps_the_folder(self):
-        d = f"{self.home}/Library/Caches/com.example"
+        d = f"{self.home}/{L.app_cache}"
         blob(f"{d}/x/y.bin", 1)
         remove_item(item_for(d, keep_root=True), self.home)
         self.assertTrue(os.path.isdir(d))
@@ -47,7 +51,7 @@ class RemoveTest(unittest.TestCase):
         precious = blob(f"{self.home}/Documents/thesis.pdf", 1)
         d = f"{self.home}/p/node_modules"
         blob(f"{d}/x.js", 1)
-        os.symlink(f"{self.home}/Documents", f"{d}/docs-link")
+        link_folder(f"{self.home}/Documents", f"{d}/docs-link")
         os.symlink(precious, f"{d}/file-link")
         remove_item(item_for(d), self.home)
         self.assertTrue(os.path.exists(precious))
@@ -69,7 +73,7 @@ class RemoveTest(unittest.TestCase):
         blob(f"{d}/x", 1)
         item = item_for(d)
         shutil.rmtree(d)
-        os.symlink(f"{self.home}/Documents", d)
+        link_folder(f"{self.home}/Documents", d)
         with self.assertRaises(Refused):
             remove_item(item, self.home)
         self.assertTrue(os.path.exists(precious))
@@ -81,14 +85,16 @@ class RemoveTest(unittest.TestCase):
                 validate(item_for(outside), self.home)
         finally:
             os.rmdir(outside)
-        for rel in ("Documents", "Library/Caches", "Downloads"):
+        for rel in ("Documents", "Library/Caches", "Downloads", "AppData/Local", "AppData/Roaming",
+                    ".local/share", ".config", "OneDrive"):
             os.makedirs(f"{self.home}/{rel}", exist_ok=True)
-            with self.assertRaises(Refused):
+            with self.assertRaises(Refused, msg=rel):
                 validate(item_for(f"{self.home}/{rel}"), self.home)
 
     def test_read_only_trees_are_removed(self):
         d = f"{self.home}/go/pkg/mod/example.com/m@v1"
         blob(f"{d}/sub/f.go", 1)
+        os.chmod(f"{d}/sub/f.go", 0o444)
         for p in (f"{d}/sub", d):
             os.chmod(p, 0o555)
         top = f"{self.home}/go/pkg/mod"
@@ -107,15 +113,75 @@ class RemoveTest(unittest.TestCase):
         self.assertEqual(len(r.failed), 1)
         self.assertIn("already gone", r.failed[0][1])
 
+    def test_only_old_files_go_when_an_item_asks_for_it(self):
+        d = f"{self.home}/temp"
+        old = blob(f"{d}/old/setup.log", 1, age_days=30)
+        new = blob(f"{d}/old/today.log", 1)
+        lone = blob(f"{d}/stale/x.tmp", 1, age_days=30)
+        os.utime(d, None)
+        seen = []
+        remove_item(item_for(d, keep_root=True, min_age_days=7), self.home, seen.append)
+        self.assertFalse(os.path.exists(old))
+        self.assertFalse(os.path.exists(lone))
+        self.assertTrue(os.path.exists(new), "files changed this week stay")
+        self.assertTrue(os.path.isdir(f"{d}/old"), "and so does the folder holding them")
+        self.assertAlmostEqual(sum(seen), 2_000_000, delta=20_000)
+
+    @windows_only
+    def test_junctions_inside_are_removed_not_followed(self):
+        import _winapi
+        precious = blob(f"{self.home}/Documents/thesis.pdf", 1)
+        d = f"{self.home}/p/node_modules"
+        blob(f"{d}/x.js", 1)
+        _winapi.CreateJunction(os.path.normpath(f"{self.home}/Documents"), os.path.normpath(f"{d}/pnpm-link"))
+        remove_item(item_for(d), self.home)
+        self.assertTrue(os.path.exists(precious))
+        self.assertFalse(os.path.lexists(d))
+
+    @windows_only
+    def test_a_folder_swapped_for_a_junction_is_refused(self):
+        import _winapi
+        precious = blob(f"{self.home}/Documents/thesis.pdf", 1)
+        d = f"{self.home}/p/target"
+        blob(f"{d}/x", 1)
+        item = item_for(d)
+        shutil.rmtree(d)
+        _winapi.CreateJunction(os.path.normpath(f"{self.home}/Documents"), os.path.normpath(d))
+        with self.assertRaises(Refused):
+            remove_item(item, self.home)
+        self.assertTrue(os.path.exists(precious))
+
+    @windows_only
+    def test_files_another_program_has_open_are_left_where_they_are(self):
+        d = f"{self.home}/{L.app_cache}"
+        blob(f"{d}/free.bin", 1)
+        busy = blob(f"{d}/sub/busy.bin", 1)
+        with open(busy, "rb"):
+            remove_item(item_for(d, keep_root=True), self.home)
+            self.assertTrue(os.path.exists(busy))
+        self.assertFalse(os.path.exists(f"{d}/free.bin"))
+
+    @windows_only
+    def test_paths_longer_than_windows_old_limit_are_removed(self):
+        d = f"{self.home}/p/node_modules"
+        deep = "\\\\?\\" + os.path.normpath(d) + "\\a-long-package-name" * 20
+        os.makedirs(deep)
+        with open(deep + "\\index.js", "wb") as fh:
+            fh.write(b"x" * 1000)
+        self.assertGreater(len(deep), 300)
+        remove_item(item_for(d), self.home)
+        self.assertFalse(os.path.lexists(d))
 
 
+@unittest.skipIf(WINDOWS, "the Recycle Bin is tested below")
 class TrashTest(unittest.TestCase):
     """Things that can't be rebuilt are moved to the Trash, never erased."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.home = os.path.realpath(self.tmp.name)
-        os.makedirs(f"{self.home}/.Trash")
+        self.trash = f"{self.home}/{L.trash}"
+        os.makedirs(self.trash)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -127,32 +193,29 @@ class TrashTest(unittest.TestCase):
         return item
 
     def test_moves_a_folder_into_the_trash_intact(self):
-        from raccoon.clean import trash_item
         d = f"{self.home}/Movies/Recordings"
         blob(f"{d}/take-1.mov", 2)
         blob(f"{d}/notes/readme.txt", 0.01)
         where = trash_item(self.big(d), self.home)
-        self.assertEqual(where, f"{self.home}/.Trash/Recordings")
+        self.assertEqual(where, f"{self.trash}/Recordings")
         self.assertFalse(os.path.lexists(d))
         self.assertEqual(os.path.getsize(f"{where}/take-1.mov"), 2_000_000)
         self.assertTrue(os.path.exists(f"{where}/notes/readme.txt"))
 
     def test_never_replaces_something_already_in_the_trash(self):
-        from raccoon.clean import trash_item
-        earlier = blob(f"{self.home}/.Trash/model.gguf", 1)
+        earlier = blob(f"{self.trash}/model.gguf", 1)
         with open(earlier, "wb") as fh:
             fh.write(b"the one trashed earlier")
         new = blob(f"{self.home}/models/model.gguf", 2)
         where = trash_item(self.big(new), self.home)
         self.assertNotEqual(where, earlier)
-        self.assertTrue(where.endswith(".gguf") and os.path.dirname(where) == f"{self.home}/.Trash")
+        self.assertTrue(where.endswith(".gguf") and os.path.dirname(where) == self.trash)
         with open(earlier, "rb") as fh:
             self.assertEqual(fh.read(), b"the one trashed earlier")
         self.assertEqual(os.path.getsize(where), 2_000_000)
         self.assertFalse(os.path.lexists(new))
 
     def test_refuses_what_changed_since_the_scan_or_has_no_trash(self):
-        from raccoon.clean import trash_item
         d = f"{self.home}/Movies/Recordings"
         blob(f"{d}/take-1.mov", 1)
         item = self.big(d)
@@ -161,38 +224,35 @@ class TrashTest(unittest.TestCase):
         with self.assertRaises(Refused):
             trash_item(item, self.home)
         self.assertTrue(os.path.exists(f"{d}/a-different-folder.mov"))
-        shutil.rmtree(f"{self.home}/.Trash")
-        os.symlink(f"{self.home}/Movies", f"{self.home}/.Trash")       # a Trash that is really a link
+        shutil.rmtree(self.trash)
+        os.symlink(f"{self.home}/Movies", self.trash)                   # a Trash that is really a link
         with self.assertRaises(Refused):
             trash_item(self.big(d), self.home)
         self.assertTrue(os.path.exists(f"{d}/a-different-folder.mov"))
-        os.unlink(f"{self.home}/.Trash")
-        write_file = f"{self.home}/.Trash"
-        with open(write_file, "w") as fh:                               # or a plain file
+        os.unlink(self.trash)
+        with open(self.trash, "w") as fh:                               # or a plain file
             fh.write("not a folder")
         with self.assertRaises(Refused):
             trash_item(self.big(d), self.home)
         self.assertTrue(os.path.exists(f"{d}/a-different-folder.mov"))
 
     def test_a_missing_trash_is_made_and_an_unreadable_one_still_works(self):
-        from raccoon.clean import trash_item
-        shutil.rmtree(f"{self.home}/.Trash")                            # a new account has none yet
+        shutil.rmtree(self.trash)                                       # a new account has none yet
         first = blob(f"{self.home}/models/a.gguf", 1)
         where = trash_item(self.big(first), self.home)
-        self.assertEqual(where, f"{self.home}/.Trash/a.gguf")
-        self.assertEqual(stat.S_IMODE(os.stat(f"{self.home}/.Trash").st_mode), 0o700)
+        self.assertEqual(where, f"{self.trash}/a.gguf")
+        self.assertEqual(stat.S_IMODE(os.stat(self.trash).st_mode), 0o700)
         # macOS lets any program move things into the Trash but only some read it.
-        os.chmod(f"{self.home}/.Trash", 0o300)
+        os.chmod(self.trash, 0o300)
         try:
             second = blob(f"{self.home}/models/b.gguf", 1)
             where = trash_item(self.big(second), self.home)
         finally:
-            os.chmod(f"{self.home}/.Trash", 0o700)
+            os.chmod(self.trash, 0o700)
         self.assertEqual(os.path.getsize(where), 1_000_000)
         self.assertFalse(os.path.lexists(second))
 
     def test_things_for_the_trash_can_never_be_erased_and_listed_things_never_touched(self):
-        from raccoon.clean import trash_item
         d = f"{self.home}/Movies/Recordings"
         blob(f"{d}/take-1.mov", 1)
         with self.assertRaises(Refused):
@@ -223,14 +283,68 @@ class TrashTest(unittest.TestCase):
         self.assertEqual(r.trashed_bytes, 10_000_000)
         self.assertEqual(set(map(id, r.trashed_items)), {id(picked), id(model)})
         self.assertEqual({item.path: where for item, where in r.landed},
-                         {project: f"{self.home}/.Trash/abandoned", model.path: f"{self.home}/.Trash/llama.gguf"},
+                         {project: f"{self.trash}/abandoned", model.path: f"{self.trash}/llama.gguf"},
                          "where each one came from and where it is now")
         self.assertGreaterEqual(r.removed_bytes, 10_900_000)
         self.assertFalse(os.path.lexists(project))
-        self.assertTrue(os.path.exists(f"{self.home}/.Trash/abandoned/data/readings.csv"))
-        self.assertFalse(os.path.exists(f"{self.home}/.Trash/abandoned/node_modules"),
+        self.assertTrue(os.path.exists(f"{self.trash}/abandoned/data/readings.csv"))
+        self.assertFalse(os.path.exists(f"{self.trash}/abandoned/node_modules"),
                          "rebuildable clutter is erased before its folder is moved")
-        self.assertTrue(os.path.exists(f"{self.home}/.Trash/llama.gguf"))
+        self.assertTrue(os.path.exists(f"{self.trash}/llama.gguf"))
+
+    @linux_only
+    def test_the_linux_trash_notes_where_each_thing_came_from(self):
+        from urllib.parse import unquote
+        d = f"{self.home}/Movies/Old take 1"
+        blob(f"{d}/take.mov", 1)
+        earlier = f"{self.home}/.local/share/Trash/info/Old take 1.trashinfo"
+        with open(earlier, "w") as fh:
+            fh.write("[Trash Info]\nPath=/somewhere/else\n")       # a name already taken
+        where = trash_item(self.big(d), self.home)
+        name = os.path.basename(where)
+        self.assertNotEqual(name, "Old take 1")
+        with open(f"{self.home}/.local/share/Trash/info/{name}.trashinfo") as fh:
+            note = fh.read()
+        self.assertIn("[Trash Info]", note)
+        self.assertEqual(unquote(note.split("Path=")[1].splitlines()[0]), d)
+        self.assertIn("DeletionDate=", note)
+        with open(earlier) as fh:
+            self.assertIn("/somewhere/else", fh.read(), "an existing note is never replaced")
+
+
+@windows_only
+class RecycleBinTest(unittest.TestCase):
+    """On Windows, things that can't be rebuilt go to the Recycle Bin."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = os.path.realpath(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def big(self, path):
+        item = item_for(path, category="big")
+        item.trash = True
+        item.size = 5_000_000
+        return item
+
+    def test_a_folder_and_a_file_go_to_the_recycle_bin(self):
+        d = blob(f"{self.home}/Videos/Recordings/take-1.mov", 1)
+        f = blob(f"{self.home}/models/raccoon-test.gguf", 1)
+        for path in (os.path.dirname(d), f):
+            self.assertEqual(trash_item(self.big(path), self.home), "the Recycle Bin")
+            self.assertFalse(os.path.lexists(path))
+
+    def test_refuses_what_changed_since_the_scan(self):
+        d = f"{self.home}/Videos/Recordings"
+        blob(f"{d}/take-1.mov", 1)
+        item = self.big(d)
+        shutil.rmtree(d)
+        blob(f"{d}/a-different-folder.mov", 1)
+        with self.assertRaises(Refused):
+            trash_item(item, self.home)
+        self.assertTrue(os.path.exists(f"{d}/a-different-folder.mov"))
 
 
 class DeepAndOddTest(unittest.TestCase):
@@ -242,6 +356,12 @@ class DeepAndOddTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def _deep(self, root, depth):
+        if WINDOWS:
+            leaf = "\\\\?\\" + os.path.normpath(root) + "\\d" * depth
+            os.makedirs(leaf)
+            with open(leaf + "\\leaf", "wb") as fh:
+                fh.write(b"x" * 10000)
+            return
         os.makedirs(root)
         fd = os.open(root, os.O_RDONLY)
         for _ in range(depth):
@@ -259,8 +379,9 @@ class DeepAndOddTest(unittest.TestCase):
         remove_item(item_for(d), self.home)
         self.assertFalse(os.path.lexists(d))
 
+    @unix_only
     def test_kept_folders_get_their_permissions_back(self):
-        d = f"{self.home}/Library/Caches/com.example"
+        d = f"{self.home}/{L.app_cache}"
         blob(f"{d}/x.bin", 1)
         os.chmod(d, 0o555)
         try:

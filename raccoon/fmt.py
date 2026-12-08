@@ -1,6 +1,7 @@
 """Text helpers: sizes, paths, and terminal-safe strings."""
 from __future__ import annotations
 
+import os
 import unicodedata
 
 
@@ -62,8 +63,9 @@ def clean(text: object) -> str:
 def tilde(path: str, home: str) -> str:
     if path == home:
         return "~"
-    if path.startswith(home + "/"):
-        return "~" + path[len(home):]
+    for sep in {"/", os.sep}:
+        if path.startswith(home + sep):
+            return "~" + path[len(home):]
     return path
 
 

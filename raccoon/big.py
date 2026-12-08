@@ -24,6 +24,8 @@ from .clean import PROTECTED
 from .fmt import ago, human, plural
 from .rules import (BUNDLES, DAY, GRADLE, PY_MARKERS, Item, RunningApps, _encrypted_image, _in_use,
                     friendly, repo_root)
+from .system import LINUX, WINDOWS, is_link, share, walk_into
+from .system import rel as home_rel
 
 MIN_BIG = 500_000_000          # smallest thing worth asking you about
 MIN_ELSEWHERE = 1_000_000_000  # smallest thing worth mentioning in places Raccoon leaves alone
@@ -88,7 +90,13 @@ KNOWN_OFFERS = (
 )
 # Folders in ~/Library that only ever hold other apps' folders: always look inside.
 HIDDEN_CONTAINERS = {"Library", "Library/Application Support", "Library/Containers",
-                     "Library/Group Containers", "Library/Developer", "Library/Caches"}
+                     "Library/Group Containers", "Library/Developer", "Library/Caches",
+                     # The same on Windows and Linux.
+                     *(("AppData", "AppData/Local", "AppData/Roaming", "AppData/LocalLow") if WINDOWS else ()),
+                     *((".local", ".local/share", ".config") if LINUX else ())}
+# Where each app keeps its own folder, one level in.
+APP_DATA = ("Library/", "AppData/Local/", "AppData/Roaming/", "AppData/LocalLow/", ".local/share/",
+            ".config/")
 NOTES = {
     ".Trash": "Your Trash. Empty it in Finder to get this space back.",
     ".codex/sessions": "Codex conversation history and the images it generated. Often the only copy.",
@@ -154,15 +162,13 @@ def _list(path: str, dev: int, floor: float):
                 skipped += 1                  # a path too long to stat, say: not counted, but said so
                 continue
             mode = st.st_mode
-            if stat.S_ISDIR(mode):
+            if stat.S_ISDIR(mode) and not is_link(st):
                 if name.lower().endswith(_PRECIOUS_EXTS):
                     mark |= HAS_PRECIOUS
-                if st.st_dev == dev:          # never cross onto another disk
+                if walk_into(st, dev):        # never cross onto another disk
                     subs.append(e.path)
             elif stat.S_ISREG(mode):
-                b = st.st_blocks * 512        # what it occupies, not what it claims
-                if st.st_nlink > 1:
-                    b /= st.st_nlink
+                b = share(st)                 # what it occupies, not what it claims
                 total += b
                 files += 1
                 if st.st_mtime > newest:
@@ -408,7 +414,7 @@ def survey(home: str, stop: threading.Event | None = None, *, workers: int = 8, 
             continue
         s.big_files += got[3]
         s.unreadable += got[6]
-        subs = [sub for sub in got[4] if os.path.relpath(sub, home) not in SKIP_WALK]
+        subs = [sub for sub in got[4] if home_rel(sub, home) not in SKIP_WALK]
         roots += subs
         level1.append((child, got, subs))
 
@@ -526,7 +532,7 @@ def find_big(s: Survey, *, now: float, covered: dict[str, int] | None = None, sp
     net = {p: v[0] for p, v in s.nodes.items()}
 
     def holds_kept(path: str) -> bool:
-        prefix = path + "/"
+        prefix = path + os.sep
         return any(k == path or k.startswith(prefix) for k in kept)
 
     def mixed(path: str, node) -> bool:
@@ -552,7 +558,7 @@ def find_big(s: Survey, *, now: float, covered: dict[str, int] | None = None, sp
         return False
 
     for path, size in covered.items():
-        if path.startswith(home + "/"):
+        if path.startswith(home + os.sep):
             take_off(path, size)
 
     kids: dict[str, list] = defaultdict(list)
@@ -571,7 +577,7 @@ def find_big(s: Survey, *, now: float, covered: dict[str, int] | None = None, sp
         return max(0.0, (now - mtime) / DAY) if mtime > 978307200 else None
 
     def rel_of(path: str) -> str:
-        return os.path.relpath(path, home)
+        return home_rel(path, home)      # always with "/", whatever the system
 
     def add(path: str, label: str, reason: str, size: float, *, idle, files: int = 0, locked: bool = False,
             held_by: str | None = None) -> None:
@@ -580,7 +586,7 @@ def find_big(s: Survey, *, now: float, covered: dict[str, int] | None = None, sp
             parent = os.stat(os.path.dirname(path))
         except OSError:
             return
-        if stat.S_ISLNK(st.st_mode) or st.st_dev != parent.st_dev:
+        if is_link(st) or st.st_dev != parent.st_dev:
             return  # links and other disks are never candidates
         rel = rel_of(path)
         if rel in PROTECTED or rel.startswith(("Library/Mobile Documents/", "Library/CloudStorage/")):
@@ -694,6 +700,12 @@ def find_big(s: Survey, *, now: float, covered: dict[str, int] | None = None, sp
             parts = rel.split("/")
             app = friendly(parts[2] if len(parts) > 2 else parts[-1])
             return f"App data kept by {app}. The app decides what's safe to remove, not Raccoon."
+        if rel in ("AppData", ".local", ".config"):
+            return "Settings and data your programs keep. Each program decides what's safe to remove."
+        for top in APP_DATA[1:]:
+            if rel.startswith(top):
+                app = friendly(rel[len(top):].split("/")[0])
+                return f"App data kept by {app}. The app decides what's safe to remove, not Raccoon."
         if rel in ("Applications", "Public"):
             return "Apps and shared files in your home folder. Raccoon leaves them alone."
         return "A hidden folder a tool keeps for itself. Raccoon can't tell what's safe in here."
@@ -725,14 +737,14 @@ def find_big(s: Survey, *, now: float, covered: dict[str, int] | None = None, sp
                     add(path, f"~/{_label(rel)} (the rest)", generic_note(rel), rest, idle=days(node[2]),
                         files=node[1], locked=True)
             return
-        if note is None and rel in HIDDEN_CONTAINERS and rel != "Library":
+        if note is None and rel in HIDDEN_CONTAINERS and depth > 1:
             return  # nothing big inside: it shows up as part of "~/Library (the rest)"
         add(path, "~/" + _label(rel), note or generic_note(rel), size, idle=days(node[2]), files=node[1],
             locked=True)
 
     for child in sorted(kids.get(home, ())):
         name = os.path.basename(child)
-        if name.startswith(".") or name in ("Library", "Applications", "Public"):
+        if name.startswith(".") or name in ("Library", "Applications", "Public", "AppData"):
             note_elsewhere(child, 1)
         elif _synced(name):
             node = s.nodes[child]

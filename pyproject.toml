@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "raccoon-clean"
 dynamic = ["version"]
-description = "A trash panda that cleans up your Mac. One question, a can full of caches and build clutter, and nothing deleted until you say so."
+description = "A trash panda that cleans up your Mac, Linux or Windows computer. One question, a can full of caches and build clutter, and nothing deleted until you say so."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "AGPL-3.0-or-later" }
@@ -14,6 +14,8 @@ classifiers = [
     "Environment :: Console",
     "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
     "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Topic :: System :: Filesystems",
     "Topic :: Utilities",

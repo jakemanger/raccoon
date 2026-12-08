@@ -4,7 +4,6 @@ from __future__ import annotations
 import math
 import os
 import random
-import subprocess
 import sys
 import textwrap
 import time
@@ -16,6 +15,9 @@ from .clean import Remover, free_space
 from .fmt import ago, clean, fit, fit_path, human, plural, tilde
 from .rules import ALL, CATEGORIES, CATEGORY, DEEP, DEV, ORDER, QUICK, RunningApps
 from .scan import Scanner
+from .system import FILE_MANAGER, MAC, SHOW, TRASH, WINDOWS, reveal
+
+THE_TRASH = f"the {TRASH}"
 
 FPS = 30
 SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
@@ -119,7 +121,7 @@ ASK_OPTIONS = [
      "nobody has rebuilt for three days."),
     (DEEP, "Everything, and show me what's big",
      "All of that, then a slower look through your whole home folder. The big things it "
-     "finds stay out of the can unless you pick them, and picked ones go to the Trash."),
+     f"finds stay out of the can unless you pick them, and picked ones go to {THE_TRASH}."),
 ]
 
 
@@ -696,16 +698,17 @@ class Stage:
                 lines.append(f"Raccoon emptied the can: {human(gone)} removed "
                              f"({plural(erased, 'thing')}). {human(r.free_after)} free now.")
             if moved:
-                lines.append(f"Moved {plural(moved, 'big thing')} ({human(trashed)}) to the Trash. "
-                             "Empty the Trash to get that space back.")
-                # Finder's Put Back won't know these, so say where each one came from.
-                landed = list(getattr(r, "landed", ()))
+                lines.append(f"Moved {plural(moved, 'big thing')} ({human(trashed)}) to {THE_TRASH}. "
+                             f"Empty {THE_TRASH} to get that space back.")
+                # Finder's Put Back won't know these, so say where each one came from. (The
+                # Recycle Bin and the Linux Trash remember, so Restore works there.)
+                landed = list(getattr(r, "landed", ())) if MAC else []
                 for item, where in landed[:30]:
                     lines.append(f"  {tilde(item.path, self.app.home)}  ->  {os.path.basename(where)} in the Trash")
                 if len(landed) > 30:
                     lines.append(f"  and {len(landed) - 30} more")
             gained = r.free_after - r.free_before
-            if gained < gone * 0.5 and gone > 1e9:
+            if MAC and gained < gone * 0.5 and gone > 1e9:
                 lines.append("macOS may hold some of that space in local Time Machine snapshots "
                              "for a day or so before it shows up as free.")
             if r.failed:
@@ -860,7 +863,7 @@ class Stage:
                 done = self.remover is not None
                 word = "cleared" if done else "taken out"
                 if done and k == "big":
-                    word = "in the Trash"     # moved, not erased
+                    word = "in the bin" if WINDOWS else "in the Trash"     # moved, not erased
                 c.text(cx + cw - len(word), y, word, c.fade(th.accent if done else th.faint, a))
             y += 1
         return y
@@ -905,10 +908,10 @@ class Stage:
             consequence = "Deletes it for good. It all rebuilds or re-downloads when needed."
             frees = f"frees about {total}"
             if picked:
-                consequence = "Clutter is deleted for good. Big things you picked go to the Trash."
+                consequence = f"Clutter is deleted for good. Big things you picked go to {THE_TRASH}."
                 rebuilt = self.total() - sum(i.size for i in picked)
                 frees = (f"frees about {human(rebuilt)}, and {human(sum(i.size for i in picked))} "
-                         "more once you empty the Trash")
+                         f"more once you empty {THE_TRASH}")
             look = "see what's in there, take anything out"
             if offered:
                 look = f"pick from {human(sum(i.size for i in offered))} of big things, take anything out"
@@ -935,14 +938,14 @@ class Stage:
             gone = max(0.0, r.removed_bytes - trashed)
             msg = f"All clean. {human(gone)} gone, {human(self.free)} free now."
             if trashed and gone < 1:
-                msg = f"Done. {human(trashed)} moved to the Trash."
+                msg = f"Done. {human(trashed)} moved to {THE_TRASH}."
             if r.stop.is_set():
                 msg = f"Stopped. {human(r.removed_bytes)} removed; the rest stayed put."
             c.text(cx + 1, y, msg, c.fade(th.accent, a), bold=True)
             row = y + 1
             if trashed:
-                note = (f"{human(trashed)} more is in the Trash. Empty the Trash to free it."
-                        if gone >= 1 else "Empty the Trash to get that space back.")
+                note = (f"{human(trashed)} more is in {THE_TRASH}. Empty {THE_TRASH} to free it."
+                        if gone >= 1 else f"Empty {THE_TRASH} to get that space back.")
                 c.text(cx + 1, row, fit(note, cw - 1), c.fade(th.text, a))
                 row += 1
             if r.failed:
@@ -1047,8 +1050,7 @@ class Inside:
             path = obj.path if kind == "item" else (group[0].path if group else None)
             if path:
                 try:
-                    subprocess.Popen(["/usr/bin/open", "-R", path], stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL)
+                    reveal(path)
                 except OSError:
                     pass
         elif k in ("enter", "esc", "q", "left", "backspace", "ctrl-c"):
@@ -1115,7 +1117,7 @@ class Inside:
                 # Waiting beside the can until picked; never dimmed like something taken out.
                 mark, mcol = ("·", th.faint) if out else ("✓", obj_color(item))
                 col = th.text if sel else lerp(th.text, th.dim, 0.35)
-                right = age if out else "to the Trash"
+                right = age if out else f"to {THE_TRASH}"
             else:
                 mark, mcol = ("·", th.faint) if out else ("✓", obj_color(item))
                 col = th.faint if out else (th.text if sel else lerp(th.text, th.dim, 0.35))
@@ -1138,16 +1140,16 @@ class Inside:
         kind, obj, group = self.rows[self.cursor]
         flash = lerp(th.dim, th.accent2, self.nudge)   # brightens when space had nothing to do
         jump = "b big things   " if st.pickable() else ""
-        hint = f"↑↓ move   space take out / put back   {jump}o show in Finder   enter done"
+        hint = f"↑↓ move   space take out / put back   {jump}o {SHOW}   enter done"
         if kind == "item":
             c.text(cx, dy, fit_path(clean(tilde(obj.path, self.app.home)), cw), th.text)
             why = obj.reason + (" (only its contents; the folder stays)" if obj.keep_root else "")
             if obj.locked:
                 why += " Shown so you know where the space is; it can't go in the can."
             elif obj.trash:
-                why += (" In the can: emptying moves it to the Trash." if not obj.taken_out
-                        else " Space puts it in the can; from there it goes to the Trash, not the shredder.")
-                hint = f"↑↓ move   space put in the can / take out   {jump}o show in Finder   enter done"
+                why += (f" In the can: emptying moves it to {THE_TRASH}." if not obj.taken_out
+                        else f" Space puts it in the can; from there it goes to {THE_TRASH}, not the shredder.")
+                hint = f"↑↓ move   space put in the can / take out   {jump}o {SHOW}   enter done"
             for j, line in enumerate(textwrap.wrap(why, cw)[:2]):
                 c.text(cx, dy + 1 + j, line, flash if obj.locked else th.dim)
         else:
@@ -1156,11 +1158,11 @@ class Inside:
             if obj.key == "big":
                 c.text(cx, dy + 1, fit("None of these rebuild themselves, so none start in the can. "
                                        "Pick them one at a time with Space.", cw), flash)
-                c.text(cx, dy + 2, fit("Picked ones are moved to the Trash, so you can still change "
+                c.text(cx, dy + 2, fit(f"Picked ones are moved to {THE_TRASH}, so you can still change "
                                        "your mind.", cw), th.dim)
             elif obj.key == "elsewhere":
                 c.text(cx, dy + 1, fit("Where the rest of your space is. Raccoon never touches these; "
-                                       "o shows one in Finder.", cw), flash)
+                                       f"o shows one in {FILE_MANAGER}.", cw), flash)
             else:
                 c.text(cx, dy + 1, "Space takes the whole group out (or puts it back).", th.dim)
         c.text(cx, c.h - 1, fit(hint, cw), th.faint)

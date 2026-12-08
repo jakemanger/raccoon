@@ -8,7 +8,9 @@ from raccoon import big
 from raccoon.rules import ALL, DEEP, RunningApps
 from raccoon.scan import Scanner, measure
 
-from helpers import age, blob, make_home, write
+from helpers import L, MAC, WINDOWS, age, blob, mac_only, make_home, rel, unix_only, write
+
+N = os.path.normpath
 
 MB = 1_000_000
 
@@ -17,8 +19,8 @@ def deep(home, running=None, floor=3 * MB):
     """Run the deepest level with "big" shrunk to a few MB so a test home can have big things."""
     s = Scanner(home, DEEP, running=running or RunningApps([]), workers=2, min_big=floor, min_elsewhere=floor)
     items, held = s.collect()
-    rel = lambda i: os.path.relpath(i.path, home)  # noqa: E731
-    return s, {rel(i): i for i in items}, {rel(i): i for i in s.offers}, {rel(i): i for i in s.elsewhere}
+    r = lambda i: rel(i.path, home)  # noqa: E731
+    return s, {r(i): i for i in items}, {r(i): i for i in s.offers}, {r(i): i for i in s.elsewhere}
 
 
 class DeepLookTest(unittest.TestCase):
@@ -37,7 +39,7 @@ class DeepLookTest(unittest.TestCase):
         blob(f"{self.h}/models/llama.gguf", 5, age_days=50)
         s, items, offers, _ = deep(self.h)
         everything, _ = Scanner(self.h, ALL, workers=2).collect()
-        self.assertEqual(set(items), {os.path.relpath(i.path, self.h) for i in everything},
+        self.assertEqual(set(items), {rel(i.path, self.h) for i in everything},
                          "the deep look adds nothing to the can by itself")
         self.assertEqual(set(offers), {"Movies/Recordings/take-1.mov", "Documents/Scans", "models/llama.gguf"})
         for o in offers.values():
@@ -64,12 +66,12 @@ class DeepLookTest(unittest.TestCase):
 
     def test_what_the_rules_found_is_not_counted_twice(self):
         # oldsite is nothing but a 3 MB node_modules, which is already in the can.
-        blob(f"{self.h}/Library/Caches/com.example.Notes/more.bin", 4)
+        blob(f"{self.h}/{L.app_cache}/more.bin", 4)
         s, items, offers, elsewhere = deep(self.h)
         self.assertIn("projects/oldsite/node_modules", items)
         every = list(offers) + list(elsewhere)
         self.assertFalse([p for p in every if p.startswith("projects/oldsite")], every)
-        self.assertFalse([p for p in every if p.startswith("Library/Caches")], every)
+        self.assertFalse([p for p in every if p.startswith(os.path.dirname(L.app_cache))], every)
 
     def test_a_whole_project_is_offered_only_once_it_has_gone_stale(self):
         old = f"{self.h}/projects/abandoned"
@@ -194,6 +196,15 @@ class DeepLookTest(unittest.TestCase):
         self.assertNotIn("projects/busy/target", items)
         self.assertFalse([o for o in offers if o.startswith("projects/busy")], list(offers))
 
+    def test_app_data_is_pointed_at_not_offered(self):
+        where = ("Library/Application Support" if MAC else "AppData/Roaming" if WINDOWS else ".local/share")
+        blob(f"{self.h}/{where}/BigApp/data/store.bin", 5)
+        _, _, offers, elsewhere = deep(self.h)
+        self.assertEqual(offers, {})
+        self.assertIn("BigApp", elsewhere[f"{where}/BigApp"].reason)
+        self.assertTrue(elsewhere[f"{where}/BigApp"].locked)
+
+    @mac_only
     def test_hidden_folders_and_library_are_pointed_at_not_offered(self):
         blob(f"{self.h}/.sometool/state/big.db", 5)
         blob(f"{self.h}/.codex/sessions/2026/chat.jsonl", 5)
@@ -219,6 +230,7 @@ class DeepLookTest(unittest.TestCase):
         self.assertEqual(elsewhere[".ollama/models"].held_by, "ollama")
         self.assertTrue(elsewhere[".ollama/models"].locked)
 
+    @unix_only      # Windows allows no folder named with a single space
     def test_packages_are_one_thing_and_odd_names_stay_readable(self):
         blob(f"{self.h}/Documents/Backup.sparsebundle/bands/0", 5)
         blob(f"{self.h}/Desktop/ /clips/a.mov", 5)              # a folder named with a single space
@@ -234,11 +246,11 @@ class DeepLookTest(unittest.TestCase):
     def test_links_and_other_folders_are_not_followed_or_double_counted(self):
         blob(f"{self.h}/Documents/huge.bin", 8)
         os.makedirs(f"{self.h}/Movies")
-        os.symlink(f"{self.h}/Documents", f"{self.h}/Movies/docs-link")
+        os.symlink(f"{self.h}/Documents", f"{self.h}/Movies/docs-link", target_is_directory=True)
         s = big.survey(self.h, threading.Event(), workers=2, floor=3 * MB)
         self.assertAlmostEqual(s.total, measure(self.h)[0], delta=64 * 1024)
         self.assertEqual([p for p, _, _ in s.big_files if p.endswith("huge.bin")],
-                         [f"{self.h}/Documents/huge.bin"], "seen once, not again through the link")
+                         [N(f"{self.h}/Documents/huge.bin")], "seen once, not again through the link")
 
     def test_sharing_out_a_huge_folder_changes_no_totals(self):
         # A deep, wide tree; with a tiny budget every walk hands most of its folder back.
@@ -255,7 +267,7 @@ class DeepLookTest(unittest.TestCase):
 
         # The walk really does hand folders back, and the worker processes really are used.
         dev = os.lstat(self.h).st_dev
-        store = f"{self.h}/Library/Group Containers"
+        store = N(f"{self.h}/Library/Group Containers")
         partial = big._walk(store, 2, dev, 0, 6, threading.Event(), budget=5)
         self.assertTrue(partial[7], "a small budget leaves folders for other workers")
         self.assertIn(store, partial[6], "and the folder itself waits on them")
@@ -273,13 +285,13 @@ class DeepLookTest(unittest.TestCase):
             big._in_threads = fallback
         self.assertEqual({p: v[:2] for p, v in threads.nodes.items()}, {p: v[:2] for p, v in whole.nodes.items()})
         self.assertAlmostEqual(whole.total, measure(self.h)[0], delta=64 * 1024)
-        deepest = f"{self.h}/Library/Group Containers/sync/store/d0/e0"
+        deepest = N(f"{self.h}/Library/Group Containers/sync/store/d0/e0")
         self.assertIn(deepest, whole.nodes, "six levels down still has its own total")
         self.assertEqual(whole.nodes[deepest][1], 3)
         self.assertEqual(whole.nodes[deepest][3], 0)
-        self.assertTrue(whole.nodes[f"{self.h}/Library/Group Containers"][3] & big.HAS_PROJECT)
-        self.assertTrue(whole.nodes[f"{self.h}/projects/mono"][3] & big.HAS_PRECIOUS)
-        self.assertEqual(threads.nodes[f"{self.h}/projects"][3], whole.nodes[f"{self.h}/projects"][3])
+        self.assertTrue(whole.nodes[store][3] & big.HAS_PROJECT)
+        self.assertTrue(whole.nodes[N(f"{self.h}/projects/mono")][3] & big.HAS_PRECIOUS)
+        self.assertEqual(threads.nodes[N(f"{self.h}/projects")][3], whole.nodes[N(f"{self.h}/projects")][3])
 
     def test_stopping_the_look_returns_nothing(self):
         stop = threading.Event()

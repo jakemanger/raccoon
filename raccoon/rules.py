@@ -18,7 +18,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Iterator
 
+from . import system
 from .fmt import ago, tilde
+from .system import LINUX, MAC, WINDOWS, is_link, walk_into
 
 DAY = 86400.0
 QUICK, DEV, ALL, DEEP = 1, 2, 3, 4
@@ -73,6 +75,11 @@ class Item:
     taken_out: bool = False          # the user pulled it back out of the can
     trash: bool = False              # can't be rebuilt: moved to the Trash, never erased
     locked: bool = False             # shown for information only; can never go in the can
+    min_age_days: float | None = None  # only files untouched this long count, and go
+
+    def __post_init__(self) -> None:
+        if WINDOWS and self.path:
+            self.path = os.path.normpath(self.path)     # one kind of slash, as the checks expect
 
 
 # ---------------------------------------------------------------- open apps
@@ -91,6 +98,8 @@ class RunningApps:
 
     @staticmethod
     def _query_apps() -> list[tuple[str, str]]:
+        if not MAC:
+            return []       # no app bundles elsewhere: process names say it all
         try:
             out = subprocess.run(["/usr/bin/lsappinfo", "list"], capture_output=True,
                                  text=True, timeout=3).stdout
@@ -110,6 +119,8 @@ class RunningApps:
 
     @staticmethod
     def _query_processes() -> list[str]:
+        if not MAC:
+            return sorted(system.process_names())
         try:
             out = subprocess.run(["/bin/ps", "-x", "-o", "comm="], capture_output=True,
                                  text=True, timeout=3).stdout
@@ -233,23 +244,34 @@ def _entries(path: str):
         return []
 
 
+def _redirect(entry) -> bool:
+    """On Windows a junction lists as a plain folder; its attributes give it away."""
+    if not WINDOWS:
+        return False
+    try:
+        return is_link(entry.stat(follow_symlinks=False))
+    except OSError:
+        return True
+
+
 def _is_real_dir(entry) -> bool:
     try:
-        return entry.is_dir(follow_symlinks=False)
+        return entry.is_dir(follow_symlinks=False) and not _redirect(entry)
     except OSError:
         return False
 
 
 def _is_real_file(entry) -> bool:
     try:
-        return entry.is_file(follow_symlinks=False)
+        return entry.is_file(follow_symlinks=False) and not _redirect(entry)
     except OSError:
         return False
 
 
 def _isdir(path: str) -> bool:
     try:
-        return stat.S_ISDIR(os.lstat(path).st_mode)
+        st = os.lstat(path)
+        return stat.S_ISDIR(st.st_mode) and not is_link(st)
     except (OSError, ValueError):
         return False
 
@@ -319,6 +341,15 @@ def _poetry(ctx: Context, entry) -> Iterator[Item]:
 
 
 def app_caches(ctx: Context) -> Iterator[Item]:
+    if LINUX:
+        # ~/.cache is where Linux apps keep what they can recreate.
+        yield from _xdg_cache(ctx, want={"app-caches"})
+        yield from _electron_caches(ctx, ctx.p(".config"))
+        return
+    if WINDOWS:
+        yield from _windows_caches(ctx)
+        yield from _electron_caches(ctx, ctx.p("AppData", "Roaming"))
+        return
     root = ctx.p("Library", "Caches")
     ctx.where = root
     for e in _entries(root):
@@ -354,12 +385,19 @@ def app_caches(ctx: Context) -> Iterator[Item]:
                    keep_root=True, held_by=held, is_dir=_is_real_dir(e))
 
     # Electron and Chromium apps keep big web caches in Application Support.
-    support = ctx.p("Library", "Application Support")
+    yield from _electron_caches(ctx, ctx.p("Library", "Application Support"))
+
+
+def _electron_caches(ctx: Context, support: str) -> Iterator[Item]:
+    """Web caches Electron and Chromium apps keep beside their settings: Application Support
+    on macOS, ~/.config on Linux, AppData\\Roaming on Windows."""
     for e in _entries(support):
         if ctx.stop.is_set():
             return
         if e.name.startswith((".", "com.apple.")) or not _is_real_dir(e):
             continue
+        if WINDOWS and e.name.lower() == "microsoft":
+            continue     # Windows' own settings: never Raccoon's to judge
         app = friendly(e.name)
         held = ctx.running.owner(e.name)
         known = set()
@@ -376,7 +414,73 @@ def app_caches(ctx: Context) -> Iterator[Item]:
                            APP_CACHE_REASON.format(app=app), keep_root=True, held_by=held)
 
 
+# Windows: temporary files only go once nothing has touched them for this long.
+WINDOWS_TEMP_DAYS = 7
+CHROMIUM_BROWSERS = (
+    (("Google", "Chrome"), "Chrome", "chrome"),
+    (("Microsoft", "Edge"), "Edge", "msedge"),
+    (("BraveSoftware", "Brave-Browser"), "Brave", "brave"),
+    (("Vivaldi",), "Vivaldi", "vivaldi"),
+    (("Chromium",), "Chromium", "chrome"),
+)
+CHROMIUM_PROFILE_CACHES = ("Cache", "Code Cache", "GPUCache", "DawnCache", "DawnGraphiteCache",
+                           "DawnWebGPUCache", os.path.join("Service Worker", "CacheStorage"))
+CHROMIUM_SHARED_CACHES = ("ShaderCache", "GrShaderCache", "GraphiteDawnCache")
+SHADER_CACHES = ((("D3DSCache",), "DirectX shader cache"), (("NVIDIA", "DXCache"), "NVIDIA shader cache"),
+                 (("NVIDIA", "GLCache"), "NVIDIA OpenGL cache"), (("AMD", "DxCache"), "AMD shader cache"),
+                 (("AMD", "DxcCache"), "AMD shader cache"), (("AMD", "VkCache"), "AMD Vulkan cache"))
+SHADER_REASON = "Shader cache. Games and graphics drivers rebuild it as they need it."
+
+
+def _windows_caches(ctx: Context) -> Iterator[Item]:
+    """Windows has no one cache folder: temporary files, browsers' caches, shader caches."""
+    local = ctx.p("AppData", "Local")
+    ctx.where = local
+    temp = os.path.join(local, "Temp")
+    if _isdir(temp):
+        yield Item(temp, "app-caches", "Temporary files",
+                   f"Files programs left in the temporary folder. Only ones untouched for "
+                   f"{WINDOWS_TEMP_DAYS} days go; anything newer or still open stays.",
+                   keep_root=True, min_age_days=WINDOWS_TEMP_DAYS)
+    for parts, name, process in CHROMIUM_BROWSERS:
+        data = os.path.join(local, *parts, "User Data")
+        if not _isdir(data):
+            continue
+        held = ctx.running.owner(process)
+        reason = APP_CACHE_REASON.format(app=name)
+        for sub in CHROMIUM_SHARED_CACHES:
+            path = os.path.join(data, sub)
+            if _isdir(path):
+                yield Item(path, "app-caches", f"{name} · {sub}", reason, keep_root=True, held_by=held)
+        for profile in _entries(data):
+            if not _is_real_dir(profile):
+                continue
+            for sub in CHROMIUM_PROFILE_CACHES:
+                path = os.path.join(profile.path, sub)
+                if _isdir(path):
+                    yield Item(path, "app-caches", f"{name} · {profile.name} · {sub.split(os.sep)[-1]}",
+                               reason, keep_root=True, held_by=held)
+    for profile in _entries(os.path.join(local, "Mozilla", "Firefox", "Profiles")):
+        path = os.path.join(profile.path, "cache2")
+        if _is_real_dir(profile) and _isdir(path):
+            yield Item(path, "app-caches", f"Firefox · {profile.name}", APP_CACHE_REASON.format(app="Firefox"),
+                       keep_root=True, held_by=ctx.running.owner("firefox"))
+    for parts, label in SHADER_CACHES:
+        path = os.path.join(local, *parts)
+        if _isdir(path):
+            yield Item(path, "app-caches", label, SHADER_REASON, keep_root=True)
+
+
 def logs(ctx: Context) -> Iterator[Item]:
+    if WINDOWS:
+        dumps = ctx.p("AppData", "Local", "CrashDumps")
+        if _isdir(dumps):
+            yield Item(dumps, "logs", "Crash reports",
+                       "Memory dumps saved when programs crashed. Only useful when troubleshooting.",
+                       keep_root=True)
+        return
+    if not MAC:
+        return
     root = ctx.p("Library", "Logs")
     ctx.where = root
     for e in _entries(root):
@@ -437,14 +541,46 @@ def dev_caches(ctx: Context) -> Iterator[Item]:
         ((".nuget", "packages"), "NuGet packages"),
         ((".composer", "cache"), "Composer"),
     ]
+    if WINDOWS:
+        local = ("AppData", "Local")
+        fixed += [
+            ((*local, "npm-cache", "_cacache"), "npm"),
+            ((*local, "npm-cache", "_npx"), "npx"),
+            ((*local, "pip", "Cache"), "pip"),
+            ((*local, "uv", "cache"), "uv"),
+            ((*local, "Yarn", "Cache"), "Yarn"),
+            ((*local, "pnpm", "store"), "pnpm store"),
+            ((*local, "NuGet", "v3-cache"), "NuGet downloads"),
+            ((*local, "go-build"), "Go build cache"),
+            ((*local, "node-gyp", "Cache"), "node-gyp"),
+            ((*local, "electron", "Cache"), "Electron downloads"),
+            ((*local, "electron-builder", "Cache"), "electron-builder downloads"),
+        ]
+    if LINUX:
+        fixed += [((".local", "share", "pnpm", "store"), "pnpm store")]
     for parts, label in fixed:
         path = ctx.p(*parts)
         if _isdir(path):
             ctx.where = path
-            tool = parts[0].lstrip(".")
+            tool = next(p for p in parts if p not in ("AppData", "Local", ".local", "share")).lstrip(".")
             yield Item(path, "dev-caches", label, DEV_CACHE_REASON, keep_root=True,
                        held_by=ctx.running.owner(tool))
+    if WINDOWS:
+        poetry = ctx.p("AppData", "Local", "pypoetry", "Cache")
+        for part in POETRY_CACHE_PARTS:
+            path = os.path.join(poetry, part)
+            if _isdir(path):
+                yield Item(path, "dev-caches", f"Poetry {part}", DEV_CACHE_REASON, keep_root=True,
+                           held_by=ctx.running.owner("poetry"))
     yield from _xdg_cache(ctx, want={"dev-caches"})
+
+
+# On Linux ~/.cache is the app cache folder, so what isn't a known tool's is an app's cache.
+# Elsewhere it only holds command-line tools' leftovers, offered at the "everything" level.
+GENERIC_CACHE = "app-caches" if LINUX else "other-caches"
+# Linux ~/.cache folders that hold more than cache: R's renv package store, Evolution's
+# offline mail, Spotify's songs saved for offline listening.
+LINUX_CACHE_KEEP = {"r", "evolution", "spotify"}
 
 
 def _xdg_cache(ctx: Context, want: set[str]) -> Iterator[Item]:
@@ -471,10 +607,23 @@ def _xdg_cache(ctx: Context, want: set[str]) -> Iterator[Item]:
             if "dev-caches" in want:
                 yield Item(e.path, "dev-caches", e.name, DEV_CACHE_REASON, keep_root=True,
                            held_by=held, is_dir=_is_real_dir(e))
-        elif "other-caches" in want:
+        elif GENERIC_CACHE in want:
+            if LINUX:
+                # Same care as the names apps give their caches elsewhere.
+                if low in SYSTEM_CACHES or low in LINUX_CACHE_KEEP or not _plain_cache_name(low):
+                    continue
+                app = friendly(e.name)
+                yield Item(e.path, "app-caches", app, APP_CACHE_REASON.format(app=app),
+                           keep_root=True, held_by=held, is_dir=_is_real_dir(e))
+                continue
             yield Item(e.path, "other-caches", e.name,
                        "Lives in ~/.cache, where command-line tools keep files they can recreate.",
                        keep_root=True, held_by=held, is_dir=_is_real_dir(e))
+
+
+def _plain_cache_name(low: str) -> bool:
+    """No word in the name says it holds things kept on purpose or not yet sent."""
+    return not any(word in low for word in ("offline", "persist", "download", "sync", "upload"))
 
 
 MODEL_REASON = ("Downloaded AI model. Whatever uses it downloads it again on next use, "
@@ -503,10 +652,47 @@ def models(ctx: Context) -> Iterator[Item]:
 
 def other_caches(ctx: Context) -> Iterator[Item]:
     yield from _xdg_cache(ctx, want={"other-caches"})
+    if WINDOWS:
+        for parts, name in ((("AppData", "Local", "ms-playwright"), "ms-playwright"),
+                            (("AppData", "Local", "Cypress", "Cache"), "Cypress")):
+            path = ctx.p(*parts)
+            if _isdir(path):
+                yield Item(path, "other-caches", name, BROWSER_REASON, keep_root=True,
+                           held_by=ctx.running.owner(name))
 
 
-INSTALLERS = (".dmg", ".pkg", ".mpkg", ".xip")
+# Files that only ever install something. A Windows .exe only counts when its name says
+# setup or install: people run portable programs straight from Downloads.
+INSTALLERS = ((".dmg", ".pkg", ".mpkg", ".xip") if MAC else
+              (".msi", ".msix", ".msixbundle", ".appx", ".appxbundle", ".exe") if WINDOWS else
+              (".deb", ".rpm", ".run", ".flatpakref"))
 PARTIAL = (".crdownload", ".part", ".partial", ".download", ".opdownload")
+
+
+def _installer(name: str) -> bool:
+    low = name.lower()
+    if not low.endswith(INSTALLERS):
+        return False
+    return not (WINDOWS and low.endswith(".exe")) or bool(re.search(r"setup|install", low))
+
+
+def _from_internet(path: str) -> bool:
+    """The system marked the file as downloaded: never a disk image or package you made."""
+    if MAC:
+        return _has_xattr(path, "com.apple.quarantine") and not _encrypted_image(path)
+    if WINDOWS:
+        try:
+            with open(path + ":Zone.Identifier", encoding="utf-8", errors="replace") as fh:
+                m = re.search(r"ZoneId=(\d+)", fh.read(4096))
+            return bool(m) and int(m.group(1)) >= 3      # 3 is the internet
+        except OSError:
+            return False
+    try:
+        # Chrome and Firefox record where a download came from.
+        os.getxattr(path, "user.xdg.origin.url", follow_symlinks=False)
+        return True
+    except (OSError, AttributeError):
+        return False
 
 
 def _has_xattr(path: str, name: str) -> bool:
@@ -548,16 +734,16 @@ def downloads(ctx: Context) -> Iterator[Item]:
                 st = e.stat(follow_symlinks=False)
             except OSError:
                 continue
-            if stat.S_ISLNK(st.st_mode):
+            if is_link(st):
                 continue
             age = (ctx.now - max(st.st_mtime, getattr(st, "st_birthtime", 0))) / DAY
             is_dir = stat.S_ISDIR(st.st_mode)
             if low.endswith(PARTIAL) and age >= 2:
                 yield Item(e.path, "downloads", e.name,
                            f"A download that never finished, last touched {ago(age)}.", is_dir=is_dir)
-            elif (low.endswith(INSTALLERS) and age >= 7 and stat.S_ISREG(st.st_mode)
-                  # Only things macOS saw arrive from the internet; never your own disk images.
-                  and _has_xattr(e.path, "com.apple.quarantine") and not _encrypted_image(e.path)):
+            elif (_installer(e.name) and age >= 7 and stat.S_ISREG(st.st_mode)
+                  # Only things the system saw arrive from the internet; never your own images.
+                  and _from_internet(e.path)):
                 yield Item(e.path, "downloads", e.name,
                            f"Installer downloaded {ago(age)}. Once the app is installed this is a leftover.",
                            is_dir=False)
@@ -567,7 +753,7 @@ def downloads(ctx: Context) -> Iterator[Item]:
 
 # -------------------------------------------------------- project clutter
 
-SKIP_AT_HOME = {"Library", "Applications", "Public"}
+SKIP_AT_HOME = {"Library", "Applications", "Public", "AppData"}
 NO_DESCEND = {
     ".git", ".hg", ".svn", ".Trash", ".Trashes", ".fseventsd", ".Spotlight-V100",
     ".DocumentRevisions-V100", ".idea", ".vscode", "__pycache__", ".cache", "node_modules",
@@ -770,7 +956,7 @@ def last_built(path: str) -> float:
                         continue
                     if st.st_mtime > newest:
                         newest = st.st_mtime
-                    if stat.S_ISDIR(st.st_mode):
+                    if stat.S_ISDIR(st.st_mode) and not is_link(st):
                         below.append(e.path)
         if budget <= 0 or not below:
             break
@@ -868,9 +1054,17 @@ def _project_label(project: str, home: str) -> str:
 
 def _agent_copy(project: str, home: str) -> bool:
     """A checkout a coding agent made for itself, not the one you work in."""
-    if "/.claude/worktrees/" in project + "/":
+    sep = os.sep
+    if f"{sep}.claude{sep}worktrees{sep}" in project + sep:
         return True
-    return any(project.startswith(os.path.join(home, *parts) + "/") for parts in AGENT_WORKTREES)
+    return any(project.startswith(os.path.join(home, *parts) + sep) for parts in AGENT_WORKTREES)
+
+
+def _file_url_path(url: str) -> str:
+    """file:///Users/x/proj or file:///C:/Users/x/proj as a path on this system."""
+    from urllib.parse import urlparse
+    from urllib.request import url2pathname
+    return url2pathname(urlparse(url).path)
 
 
 def _strings(obj, out: list) -> None:
@@ -911,30 +1105,35 @@ def linked_paths(home: str) -> set[str]:
     for pattern in ("~/.nvm/versions/node/*/lib/node_modules", "/opt/homebrew/lib/node_modules",
                     "/usr/local/lib/node_modules", "~/.npm-global/lib/node_modules",
                     "~/.bun/install/global/node_modules", "~/Library/pnpm/global/*/node_modules",
-                    "~/.local/share/fnm/node-versions/*/installation/lib/node_modules"):
+                    "~/.local/share/fnm/node-versions/*/installation/lib/node_modules",
+                    "~/.local/share/pnpm/global/*/node_modules", "~/AppData/Roaming/npm/node_modules",
+                    "~/AppData/Local/pnpm/global/*/node_modules"):
         for nm in glob.glob(home_path(pattern)):
             for e in _entries(nm):
                 kids = _entries(e.path) if e.name.startswith("@") and _is_real_dir(e) else [e]
                 for k in kids:
-                    if k.is_symlink():
+                    if k.is_symlink() or _redirect(k):     # npm makes junctions on Windows
                         found.append(os.path.realpath(k.path))
     for pattern in ("~/.local/pipx/venvs/*/lib/python3*/site-packages",
                     "~/.local/share/uv/tools/*/lib/python3*/site-packages",
                     "/opt/homebrew/lib/python3*/site-packages", "~/Library/Python/3*/lib/python/site-packages",
-                    "~/.pyenv/versions/*/lib/python3*/site-packages"):
+                    "~/.pyenv/versions/*/lib/python3*/site-packages", "~/.local/lib/python3*/site-packages",
+                    "~/pipx/venvs/*/Lib/site-packages", "~/AppData/Local/pipx/pipx/venvs/*/Lib/site-packages",
+                    "~/AppData/Roaming/uv/tools/*/Lib/site-packages",
+                    "~/AppData/Roaming/Python/Python3*/site-packages"):
         for sp in glob.glob(home_path(pattern)):
             for f in glob.glob(os.path.join(sp, "*.dist-info", "direct_url.json")):
                 try:
                     with open(f) as fh:
                         info = json.load(fh)
                     if info.get("dir_info", {}).get("editable") and info.get("url", "").startswith("file://"):
-                        found.append(info["url"][7:])
+                        found.append(_file_url_path(info["url"]))
                 except Exception:
                     continue
             for f in glob.glob(os.path.join(sp, "*.pth")):
                 try:
                     with open(f, errors="replace") as fh:
-                        found += [ln.strip() for ln in fh if ln.startswith("/")]
+                        found += [ln.strip() for ln in fh if os.path.isabs(ln.strip())]
                 except OSError:
                     continue
     configs = ["~/.claude.json", "~/Library/Application Support/Claude/claude_desktop_config.json",
@@ -958,17 +1157,23 @@ def linked_paths(home: str) -> set[str]:
     out = set()
     for f in found:
         f = home_path(f.strip())
-        if f.startswith(home + "/"):
-            out.add(os.path.normpath(f))
+        if not f or "\x00" in f:
+            continue
+        f = os.path.normpath(f)
+        if os.path.normcase(f).startswith(os.path.normcase(home + os.sep)):
+            out.add(f)
     return out
 
 
 def _in_use(folder: str, linked: set[str], home: str) -> bool:
+    sep = os.sep
+    folder_c = os.path.normcase(folder)
     for p in linked:
-        if p == folder or p.startswith(folder + "/"):
+        pc = os.path.normcase(p)
+        if pc == folder_c or pc.startswith(folder_c + sep):
             return True
         # A linked folder deep enough to be a project protects what's inside it.
-        if folder.startswith(p + "/") and p.count("/") - home.count("/") >= 2:
+        if folder_c.startswith(pc + sep) and p.count(sep) - home.count(sep) >= 2:
             return True
     return False
 
@@ -1009,7 +1214,7 @@ def projects(ctx: Context) -> Iterator[Item]:
             if name.endswith(BUNDLES):
                 continue
             try:
-                if e.stat(follow_symlinks=False).st_dev != home_dev:
+                if not walk_into(e.stat(follow_symlinks=False), home_dev):
                     continue  # another volume is mounted here: never a candidate, never walked
             except OSError:
                 continue

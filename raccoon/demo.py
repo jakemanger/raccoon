@@ -11,6 +11,7 @@ import threading
 import time
 
 from .clean import free_space
+from .clean import trash_folder
 from .rules import Item
 
 
@@ -105,7 +106,8 @@ class DemoRemover:
                 self.trashed_items = [i for i in self.done_items if i.trash]
                 self.trashed_bytes = float(sum(i.size for i in self.trashed_items))
                 # The real remover says where each one landed, so the take shows that too.
-                self.landed = [(i, os.path.join(self.home, ".Trash", os.path.basename(i.path)))
+                trash = trash_folder(self.home)
+                self.landed = [(i, os.path.join(trash, os.path.basename(i.path)))
                                for i in self.trashed_items]
             # Things sent to the Trash still take up space until it is emptied.
             self.free_after = self.free_before + self.removed_bytes - self.trashed_bytes

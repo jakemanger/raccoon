@@ -1,0 +1,6 @@
+# A clean shell for filming on Linux: no user config, the same minimal prompt as film-zsh.
+# film.py puts the `raccoon` it films first on PATH.
+export PATH="${RACCOON_FILM_BIN:+$RACCOON_FILM_BIN:}$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+unset HISTFILE
+PS1=$'\\[\e[38;2;138;144;160m\\]~\\[\e[0m\\] \\[\e[38;2;118;224;170m\\]❯\\[\e[0m\\] '
+clear
